@@ -48,3 +48,25 @@
     rgba(0, 0, 0, 0.88) 100%
   );
 }
+
+@keyframes battery-alert-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+
+.battery-alert-blink {
+  animation: battery-alert-blink 0.72s ease-in-out infinite;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.65);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .battery-alert-blink {
+    animation: none;
+    opacity: 1;
+  }
+}

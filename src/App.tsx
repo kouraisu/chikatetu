@@ -12,6 +12,11 @@ import {
   Zap,
   Maximize2,
   Minimize2,
+  Sun,
+  ChevronRight,
+  ChevronLeft,
+  SkipForward,
+  AlertTriangle,
 } from 'lucide-react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -23,12 +28,31 @@ import './index.css';
 // === src/game/types.ts ===
 export type GamePhase =
   | 'title'
+  | 'intro_story'
   | 'playing'
   | 'paused'
   | 'jumpscare_dead'
+  | 'ending_story'
   | 'ending';
 
-export type SectorId = 1 | 2 | 3 | 4;
+export type SectorId = 1 | 2 | 3 | 4 | 5;
+
+export type EndingTier = 'normal' | 'truth' | 'complete';
+
+export interface StoryCard {
+  kicker: string;
+  title: string;
+  body: string;
+  motif:
+    | 'voicemail'
+    | 'gate'
+    | 'flashlight'
+    | 'surface_seal'
+    | 'shadow_cam'
+    | 'truth_file'
+    | 'beacon_dawn';
+  accent: 'amber' | 'red' | 'emerald' | 'zinc';
+}
 
 export interface TruthLog {
   id: string;
@@ -45,6 +69,8 @@ export interface HudSnapshot {
   objective: string;
   timecodeSeconds: number;
   battery: number;
+  batteryCriticalWarning: boolean;
+  batteryOutSecondsLeft: number;
   stamina: number;
   flashlightOn: boolean;
   muted: boolean;
@@ -59,7 +85,9 @@ export interface HudSnapshot {
   hasMainFuse: boolean;
   hasMasterKey: boolean;
   breakerPulled: boolean;
+  substationBreakerPulled: boolean;
   finalTapeCollected: boolean;
+  brightness: number;
   contextLost: boolean;
   touchMode: boolean;
   mobileSprint: boolean;
@@ -94,6 +122,7 @@ export const VHSShader = {
     uChromaticAberration: { value: 0.0018 },
     uScareFlash: { value: 0.0 },
     uRedTint: { value: 0.0 },
+    uBrightness: { value: 0.0 },
     uResolution: { value: new THREE.Vector2(1280, 720) },
   },
   vertexShader: `
@@ -111,6 +140,7 @@ export const VHSShader = {
     uniform float uChromaticAberration;
     uniform float uScareFlash;
     uniform float uRedTint;
+    uniform float uBrightness;
     uniform vec2 uResolution;
     varying vec2 vUv;
 
@@ -152,8 +182,12 @@ export const VHSShader = {
       float b = texture2D(tDiffuse, clamp(sampleUv + dir * ca, 0.001, 0.999)).b;
       vec3 col = vec3(r, g, b);
 
-      // Balanced camcorder shadow lift (slightly darker mood while keeping corridors readable)
-      col = pow(max(col, 0.0), vec3(0.90)) * 1.06;
+      // Deep horror shadows at 0%, restrained visibility boost up to +45% without black-floor washout
+      float posB = clamp(uBrightness, 0.0, 0.45);
+      float negB = clamp(-uBrightness, 0.0, 0.30);
+      float gammaExp = 1.04 - posB * 0.30 + negB * 0.38;
+      float gain = clamp(0.95 + uBrightness * 0.72, 0.65, 1.28);
+      col = pow(max(col, vec3(0.00001)), vec3(gammaExp)) * gain;
 
       // Subtle scanlines
       float scan = sin(uv.y * uResolution.y * 1.15) * 0.018;
@@ -171,10 +205,11 @@ export const VHSShader = {
       col = mix(col, col * vec3(1.55, 0.34, 0.3), uRedTint);
       col += vec3(0.9, 0.12, 0.12) * uScareFlash * 0.65;
 
-      // CRT/lens vignette
+      // CRT/lens vignette (stays atmospheric even at maximum brightness)
       float dist = distance(vUv, vec2(0.5));
       float vig = smoothstep(0.42, 0.96, dist);
-      col *= (1.0 - vig * 0.34);
+      float vigStrength = clamp(0.38 - posB * 0.14 + negB * 0.14, 0.28, 0.48);
+      col *= (1.0 - vig * vigStrength);
 
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
     }
@@ -1117,9 +1152,9 @@ export function createProceduralTextures(
   flCtx.fillRect(0, 0, 256, 256);
   const flGrad = flCtx.createRadialGradient(128, 128, 8, 128, 128, 124);
   flGrad.addColorStop(0, 'rgba(255, 250, 238, 1.0)');
-  flGrad.addColorStop(0.28, 'rgba(255, 244, 218, 0.88)');
-  flGrad.addColorStop(0.58, 'rgba(225, 215, 195, 0.42)');
-  flGrad.addColorStop(0.76, 'rgba(245, 236, 215, 0.52)'); // Subtle outer lens bezel ring!
+  flGrad.addColorStop(0.28, 'rgba(255, 245, 224, 0.92)');
+  flGrad.addColorStop(0.58, 'rgba(235, 226, 206, 0.56)');
+  flGrad.addColorStop(0.76, 'rgba(248, 240, 222, 0.54)'); // Subtle outer lens bezel ring!
   flGrad.addColorStop(0.84, 'rgba(180, 172, 156, 0.16)');
   flGrad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
   flCtx.fillStyle = flGrad;
@@ -2822,19 +2857,189 @@ export const TRUTH_LOGS: Record<string, TruthLog> = {
     timestamp: '2024/11/15 00:41',
     body: '「足首まで濁った水が溜まっている。暗闇の奥から私の名前を呼ぶ声がするけれど、あれは人間の声帯じゃない。電池が切れそうだ。指令室まであと少し……誰かこの記録を地上へ持って帰って。」',
   },
+  log_substation: {
+    id: 'log_substation',
+    sector: 4,
+    title: '記録04B：変電所点検日誌（1994.11.09）',
+    timestamp: '1994/11/09 02:48',
+    body: '「西側の試掘坑道で地鳴りが続いてから、変電機器の遮断器が勝手に落ちる。東の補助変電制御室にあるブレーカーを入れ直さない限り、先の試掘連絡坑道の隔壁は開かない……暗がりの試掘坑の奥で、誰かがしゃがんでこちらを見ていた。」',
+  },
+  log_misaki_bag: {
+    id: 'log_misaki_bag',
+    sector: 4,
+    title: '記録04C：美咲のカメラバッグ遺留メモ',
+    timestamp: '2024/11/15 01:04',
+    body: '「バッテリーが切れそうで予備の電池をここに残した。試掘坑の突き当たりには、1994年の工事道具がそのまま錆び付いて残っている。……後ろから湿った呼吸音がする。指令室まであと少し、絶対に逃げる。」',
+  },
+  log_excavation: {
+    id: 'log_excavation',
+    sector: 4,
+    title: '記録04D：試掘坑道 作業班長の手記',
+    timestamp: '1994/11/14 03:15',
+    body: '「上層部は試掘坑の先で“あれ”に遭遇した俺たちごと、コンクリートで生き埋めにして隠蔽する気だ。佐伯主任が止めに指令室へ向かったが、戻ってきた時にはもう背丈も顔も人ではなかった。」',
+  },
   log_bunker: {
     id: 'log_bunker',
-    sector: 4,
+    sector: 5,
     title: '記録05：指令室・緊急脱出手順書',
     timestamp: '1994/11/12 03:30',
     body: '「機密テープを持ち出すと全区画の封鎖警報が作動し、脱出通路の隔離シャッターが降下する。壁面の赤灯スイッチで迂回解除するか、左手の保守ダクトへ回り込め。通路右手の高圧蒸気バルブで追跡を足止めできる。」',
   },
+  log_escape_cam: {
+    id: 'log_escape_cam',
+    sector: 5,
+    title: '記録05B：予備発電室・監視カメラ点検記録',
+    timestamp: '1994/11/14 03:52',
+    body: '「機密テープを抜き取れば必ず全区画の封鎖サイレンが鳴り響く。非常リフトの到着を待つ間に佐伯が距離を詰めてくるが、延長された脱出通路の蒸気バルブと迂回ダクトを使い切れば地上へ逃げ切れるはずだ。」',
+  },
   final_tape: {
     id: 'final_tape',
-    sector: 4,
+    sector: 5,
     title: '記録06：旧地下鉄駅 事故隠蔽極秘テープ（真相）',
     timestamp: '1994/11/14 04:00',
     body: '「旧駅区画封鎖完了。生存者なし（公式記録上）。地下空洞の異常に同化した元主任・佐伯および関係者は指令室奥に隔離。……テープ末尾に美咲の声：『兄さん、逃げて！非常リフトを呼んで！』」',
+  },
+};
+
+export const TOTAL_LOGS_COUNT = Object.keys(TRUTH_LOGS).length;
+
+export function getEndingTier(collectedCount: number): EndingTier {
+  if (collectedCount >= TOTAL_LOGS_COUNT) return 'complete';
+  if (collectedCount >= 7) return 'truth';
+  return 'normal';
+}
+
+export const INTRO_STORY_CARDS: StoryCard[] = [
+  {
+    kicker: 'CASE FILE // 2024.11.14 · 01 / 03',
+    title: '失踪前夜のボイスメモ',
+    body: '妹・美咲は「1994年に封鎖された旧地下鉄駅の真実を追う」と言い残し、深夜の地下へ降りたまま帰らなかった。手元に残されたのは「もし戻らなければ廃駅を探して」という途切れ途切れの録音だけだった。',
+    motif: 'voicemail',
+    accent: 'amber',
+  },
+  {
+    kicker: 'SEALED RECORD // 1994.11.14 · 02 / 03',
+    title: 'コンクリートで塞がれた廃駅',
+    body: '公式には地盤沈下による閉鎖とされたが、当時の保線主任・佐伯と作業員たちは生きたまま地下へ封じ込められたという。錆びた保守扉の奥からは、今も冷たく湿った地下風が吹き上がってくる。',
+    motif: 'gate',
+    accent: 'red',
+  },
+  {
+    kicker: 'CAMERA READY // EXPLORATION NOTE · 03 / 03',
+    title: '暗闇を照らす命綱',
+    body: '懐中電灯の電池消耗は激しく、消灯しても自然には回復しない。不要な場面では明かりを落とし、各区画の予備バッテリーと美咲や作業員の記録を拾い集めながら、電池切れの闇に呑まれる前に地上へ生還せよ。',
+    motif: 'flashlight',
+    accent: 'amber',
+  },
+];
+
+export const ENDING_ARCHIVES: Record<
+  EndingTier,
+  {
+    code: string;
+    label: string;
+    title: string;
+    summary: string;
+    accentClass: string;
+    borderClass: string;
+    cards: StoryCard[];
+  }
+> = {
+  normal: {
+    code: 'ENDING A',
+    label: '通常生還',
+    title: '生還と塗り固められた沈黙',
+    summary:
+      '非常リフトで辛うじて地上へ生還したものの、回収できた記録だけでは1994年の隠蔽工作を証明するには至らなかった。廃駅の立坑は再びコンクリートで封鎖され、美咲の行方も公的には「未解決の失踪」として処理された。',
+    accentClass: 'text-zinc-300',
+    borderClass: 'border-zinc-500/40',
+    cards: [
+      {
+        kicker: 'ENDING A // 通常生還 · 01 / 03',
+        title: '閉じられた地下への扉',
+        body: '非常リフトの重い扉が閉まり、金属を叩きつける衝撃音が遠ざかっていく。地上の夜間搬出口へ這い出したとき、手の中に残っていたのはわずかな記録と極秘テープだけだった。',
+        motif: 'surface_seal',
+        accent: 'zinc',
+      },
+      {
+        kicker: 'ENDING A // 証拠不十分 · 02 / 03',
+        title: '揉み消された調査報告',
+        body: '提出されたテープは「裏付けとなる現場資料が不足し、改変の疑いがある」として却下された。翌日、旧地下鉄駅へ続く保守口には再び厚いコンクリート壁が打設された。',
+        motif: 'gate',
+        accent: 'red',
+      },
+      {
+        kicker: 'ENDING A // 未解明 · 03 / 03',
+        title: 'テープ末尾の残像',
+        body: '再生機を巻き戻すたび、閉まりかけたエレベーターの隙間からこちらを見据える佐伯の瞳と美咲の声だけが浮かび上がる。真相を暴くには、地下に眠る記録がまだ足りなかった。',
+        motif: 'shadow_cam',
+        accent: 'red',
+      },
+    ],
+  },
+  truth: {
+    code: 'ENDING B',
+    label: '真相解明',
+    title: '暴かれた1994年封鎖隠蔽事件',
+    summary:
+      '地下各区画から持ち帰った日誌・変電記録・美咲の取材メモが極秘テープと完全に一致し、30年前の生き埋め隠蔽事件が公に暴かれた。正式な再調査が始まった一方で、すべての謎を回収しきるまでは不穏な影が消えることはなかった。',
+    accentClass: 'text-amber-300',
+    borderClass: 'border-amber-400/45',
+    cards: [
+      {
+        kicker: 'ENDING B // 真相解明 · 01 / 03',
+        title: '泥に塗れた証言の束',
+        body: '非常リフトから地上へ抜け出した時点で、持ち帰った複数の記録が1994年の強制封鎖と作業員たちの最期を克明に裏付けていた。夜明け前、警察と報道機関へ資料が提出される。',
+        motif: 'truth_file',
+        accent: 'amber',
+      },
+      {
+        kicker: 'ENDING B // 再調査決定 · 02 / 03',
+        title: '崩された30年間の嘘',
+        body: '変電所の遮断ログと作業班長の手記が決め手となり、旧駅封鎖の隠蔽工作が報道された。立入禁止区画の封鎖解除と公式の再捜索がようやく動き始める。',
+        motif: 'truth_file',
+        accent: 'emerald',
+      },
+      {
+        kicker: 'ENDING B // 残る空白 · 03 / 03',
+        title: '最後の断片を残して',
+        body: '真相は明るみに出たが、地下にはまだ拾いきれなかった記録がいくつか残されている。深夜、整理した映像の端に背の高い作業服の影が横切り、モニターは静かに砂嵐へ変わった。',
+        motif: 'shadow_cam',
+        accent: 'amber',
+      },
+    ],
+  },
+  complete: {
+    code: 'ENDING C',
+    label: '完全生還',
+    title: '全記録回収：旧地下鉄駅事件 終結',
+    summary:
+      '全12件の記録をひとつも欠かさず地上へ持ち帰ったことで、1994年の封鎖事件と地下空洞の異常の全貌が完全に立証された。突入した特別救助隊によって美咲の生存発信機と遺留品が保護され、最深部の坑道は永久封鎖された。',
+    accentClass: 'text-emerald-300',
+    borderClass: 'border-emerald-400/50',
+    cards: [
+      {
+        kicker: 'ENDING C // 完全生還 · 01 / 03',
+        title: '一点の曇りもない真実',
+        body: '改札から旧指令室に至る全12件の記録をすべて回収し、地上への生還を果たした。保線主任の日誌も、美咲の足取りも、隠蔽を命じた極秘テープもすべてが一本の線で繋がった。',
+        motif: 'truth_file',
+        accent: 'emerald',
+      },
+      {
+        kicker: 'ENDING C // 救助と封滅 · 02 / 03',
+        title: '開かれた最深部の隔離扉',
+        body: '完璧な図面と記録を手にした捜索隊が旧指令室奥の隔離区画へ突入し、微弱な緊急ビーコンを発し続けていた美咲の保護と生還に成功する。地下空洞へ通じる試掘坑は厳重に封滅された。',
+        motif: 'beacon_dawn',
+        accent: 'emerald',
+      },
+      {
+        kicker: 'ENDING C // 真エンディング · 03 / 03',
+        title: '朝光の中のテープ停止音',
+        body: 'VHSの最終フレームに焼き付いたのは、地下の闇ではなく地上出口に差し込む澄んだ朝の光だった。「兄さん、迎えに来てくれてありがとう」——美咲の声とともに、長い記録は静かに幕を閉じた。',
+        motif: 'beacon_dawn',
+        accent: 'emerald',
+      },
+    ],
   },
 };
 
@@ -2854,6 +3059,7 @@ export interface WorldHandles {
   shutter1: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   door2: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   door3: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
+  door4: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   shutter4: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   escapeGate: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   steamValve: {
@@ -2868,6 +3074,7 @@ export interface WorldHandles {
     pulled: boolean;
   };
   breaker: { leverPivot: THREE.Group; ledMat: THREE.MeshStandardMaterial; pulled: boolean };
+  substationBreaker: { leverPivot: THREE.Group; ledMat: THREE.MeshStandardMaterial; pulled: boolean };
   officeDoor: {
     doorPanel: THREE.Group;
     collider: ColliderBox;
@@ -2900,6 +3107,8 @@ export function buildSubwayWorld(
     onToggleOfficeDoor: () => void;
     onOpenDoor2: () => void;
     onOpenDoor3: () => void;
+    onPullSubstationBreaker: () => void;
+    onOpenDoor4: () => void;
     onPickupLog: (logId: string) => void;
     onPickupBattery: (id: string, obj: THREE.Object3D) => void;
     onPickupFinalTape: () => void;
@@ -3814,7 +4023,7 @@ export function buildSubwayWorld(
 
   interactables.push({
     id: 'door3_lock',
-    prompt: '[E] 指令室隔壁を開放する',
+    prompt: '[E] 地下変電所の隔壁を開放する',
     position: new THREE.Vector3(0, 1.35, -117.5),
     radius: 2.5,
     mesh: door3Built.doorPanel,
@@ -3825,52 +4034,266 @@ export function buildSubwayWorld(
   });
 
   // =========================================================================
-  // SECTOR 4: 最深部・旧指令室（左右ウィング付）＆ 分岐脱出通路 (z: -118 to -167)
+  // SECTOR 4: 旧地下変電所・試掘坑道 (z: -118 to -176)
   // =========================================================================
-  addBox(0, -0.1, -130, 13.4, 0.2, 24.4, floorMat);
-  addBox(0, 3.7, -130, 13.4, 0.2, 24.4, ceilingMat);
-  // Left wall with West Archive Wing doorway (z: -127.5..-130.8)
-  addBox(-6.7, 1.8, -122.75, 0.4, 3.8, 9.5, wallMat, 's4_left_n');
-  addBox(-6.7, 1.8, -136.5, 0.4, 3.8, 11.4, wallMat, 's4_left_s');
-  addBox(-6.7, 3.25, -129.15, 0.4, 0.9, 3.3, wallMat);
-  // Right wall with East Generator Wing doorway (z: -127.5..-130.8)
-  addBox(6.7, 1.8, -122.75, 0.4, 3.8, 9.5, wallMat, 's4_right_n');
-  addBox(6.7, 1.8, -136.5, 0.4, 3.8, 11.4, wallMat, 's4_right_s');
-  addBox(6.7, 3.25, -129.15, 0.4, 0.9, 3.3, wallMat);
-
+  addBox(0, -0.1, -132, 13.4, 0.2, 28.4, floorMat);
+  addBox(0, 3.7, -132, 13.4, 0.2, 28.4, ceilingMat);
   addBox(-4.1, 1.8, -118, 5.2, 3.8, 0.4, wallMat, 's4_front_l');
   addBox(4.1, 1.8, -118, 5.2, 3.8, 0.4, wallMat, 's4_front_r');
 
-  // West Archive Wing (x: -10.8 to -6.7, z: -124 to -135)
-  addBox(-8.75, -0.1, -129.5, 4.3, 0.2, 11.4, floorMat);
-  addBox(-8.75, 3.7, -129.5, 4.3, 0.2, 11.4, ceilingMat);
-  addBox(-10.8, 1.8, -129.5, 0.4, 3.8, 11.4, wallMat, 'arch_w');
-  addBox(-8.75, 1.8, -124.0, 4.3, 3.8, 0.4, wallMat, 'arch_n');
-  addBox(-8.75, 1.8, -135.0, 4.3, 3.8, 0.4, wallMat, 'arch_s');
-  addCeilingLamp(-8.75, -129.5, 0x99f6e4, 1.3, 8, 28.1);
+  // Left wall with West Borehole Tunnel doorway (z: -128.5..-132.5)
+  addBox(-6.7, 1.8, -123.25, 0.4, 3.8, 10.5, wallMat, 's4_left_n');
+  addBox(-6.7, 1.8, -139.25, 0.4, 3.8, 13.5, wallMat, 's4_left_s');
+  addBox(-6.7, 3.25, -130.5, 0.4, 0.9, 4.0, wallMat);
 
-  // East Generator Wing (x: +6.7 to +10.8, z: -124 to -135)
-  addBox(8.75, -0.1, -129.5, 4.3, 0.2, 11.4, floorMat);
-  addBox(8.75, 3.7, -129.5, 4.3, 0.2, 11.4, ceilingMat);
-  addBox(10.8, 1.8, -129.5, 0.4, 3.8, 11.4, wallMat, 'gen_e');
-  addBox(8.75, 1.8, -124.0, 4.3, 3.8, 0.4, wallMat, 'gen_n');
-  addBox(8.75, 1.8, -135.0, 4.3, 3.8, 0.4, wallMat, 'gen_s');
-  addCeilingLamp(8.75, -129.5, 0xfbbf24, 1.3, 8, 29.4);
-  addBox(9.3, 0.7, -129.5, 1.4, 1.4, 3.0, rustMat, 'gen_turbine');
-  addBox(8.0, 0.35, -132.5, 0.85, 0.7, 0.85, rustMat, 'gen_crate');
-  addBatteryPickup('battery_s4', 8.0, 0.71, -132.5);
+  // Right wall with East Aux Switchgear Room doorway (z: -131.0..-134.5)
+  addBox(6.7, 1.8, -124.5, 0.4, 3.8, 13.0, wallMat, 's4_right_n');
+  addBox(6.7, 1.8, -140.25, 0.4, 3.8, 11.5, wallMat, 's4_right_s');
+  addBox(6.7, 3.25, -132.75, 0.4, 0.9, 3.5, wallMat);
+
+  // Substation Industrial Transformers, Pillars & Inspection Desk
+  for (const bz of [-123, -131, -139]) {
+    addCeilingBeam(0, bz, 13.4);
+  }
+  addBox(-3.3, 1.05, -124.2, 1.8, 2.1, 2.4, rustMat, 's4_trans_nw');
+  addBox(3.3, 1.05, -139.2, 1.8, 2.1, 2.4, rustMat, 's4_trans_se');
+  for (const [px, pz] of [
+    [-3.3, -139.2],
+    [3.3, -124.2],
+  ] as const) {
+    const col = createPillarAssembly(wallMat, textures.rustMetal);
+    col.position.set(px, 0, pz);
+    scene.add(col);
+    colliders.push({
+      id: `s4_col_${px}_${pz}`,
+      minX: px - 0.35,
+      maxX: px + 0.35,
+      minZ: pz - 0.35,
+      maxZ: pz + 0.35,
+      active: true,
+    });
+  }
+
+  addBox(0, 0.42, -127.5, 1.8, 0.84, 0.9, rustMat, 's4_desk');
+  const logSubMesh = createTapeItem();
+  logSubMesh.position.set(0, 0.85, -127.5);
+  logSubMesh.rotation.y = 0.35;
+  scene.add(logSubMesh);
+  interactables.push({
+    id: 'log_substation',
+    prompt: '[E] 変電所点検日誌(04B)を確認',
+    position: new THREE.Vector3(0, 0.95, -127.5),
+    radius: 2.4,
+    mesh: logSubMesh,
+    enabled: true,
+    onInteract: () => {
+      logSubMesh.visible = false;
+      callbacks.onPickupLog('log_substation');
+    },
+  });
+
+  addCeilingLamp(0, -125.0, 0xfbbf24, 1.5, 12, 18.2);
+  addCeilingLamp(0, -140.0, 0x99f6e4, 1.4, 11, 19.7);
+  addSign(0, 2.75, -118.3, Math.PI, '旧地下変電所', 'UNDERGROUND SUBSTATION', '#9a5b25');
+  addSign(-6.45, 2.35, -130.5, Math.PI / 2, '西側試掘坑道', 'BOREHOLE TUNNEL', '#7c2d12');
+  addSign(6.45, 2.35, -132.75, -Math.PI / 2, '補助変電制御室', 'AUX SWITCHGEAR', '#b91c1c');
+  addSign(0, 2.75, -145.6, 0, '試掘連絡坑道（要・電力復旧）', 'LOCKED // RESTORE AUX POWER', '#991b1b');
+
+  // West Borehole / Excavation Tunnel (x: -6.7 to -16.5, z: -127.5 to -133.5)
+  addBox(-11.6, -0.1, -130.5, 10.0, 0.2, 6.2, floorMat);
+  addBox(-11.6, 3.7, -130.5, 10.0, 0.2, 6.2, ceilingMat);
+  addBox(-11.6, 1.8, -127.5, 10.0, 3.8, 0.4, wallMat, 'bore_n');
+  addBox(-11.6, 1.8, -133.5, 10.0, 3.8, 0.4, wallMat, 'bore_s');
+  addBox(-16.5, 1.8, -130.5, 0.5, 3.8, 6.2, wallMat, 'bore_w');
+  for (const rx of [-9.0, -12.0, -15.0]) {
+    const rib = createTunnelArchRib(5.6, 3.62, textures.rustMetal, textures.concreteWall);
+    rib.rotation.y = Math.PI / 2;
+    rib.position.set(rx, 0, -130.5);
+    scene.add(rib);
+  }
+  addCeilingLamp(-13.5, -130.5, 0xf87171, 1.3, 8, 21.3);
+  addBloodDecal(-15.6, 0.015, -130.8, -Math.PI / 2, 0.4, 2.1);
+
+  addBox(-15.2, 0.35, -130.7, 0.9, 0.7, 0.9, rustMat, 'bore_crate_log');
+  const logMisakiBagMesh = createTapeItem();
+  logMisakiBagMesh.position.set(-15.2, 0.71, -130.7);
+  logMisakiBagMesh.rotation.y = -0.45;
+  scene.add(logMisakiBagMesh);
+  interactables.push({
+    id: 'log_misaki_bag',
+    prompt: '[E] 美咲のカメラバッグ遺留メモ(04C)を確認',
+    position: new THREE.Vector3(-15.2, 0.85, -130.7),
+    radius: 2.3,
+    mesh: logMisakiBagMesh,
+    enabled: true,
+    onInteract: () => {
+      logMisakiBagMesh.visible = false;
+      callbacks.onPickupLog('log_misaki_bag');
+    },
+  });
+  addBox(-15.2, 0.35, -129.1, 0.8, 0.7, 0.8, rustMat, 'bore_crate_bat');
+  addBatteryPickup('battery_s4_bore', -15.2, 0.71, -129.1);
+
+  // East Auxiliary Switchgear Room (x: +6.7 to +12.5, z: -127.5 to -138.0)
+  addBox(9.6, -0.1, -132.75, 6.0, 0.2, 10.8, floorMat);
+  addBox(9.6, 3.7, -132.75, 6.0, 0.2, 10.8, ceilingMat);
+  addBox(12.5, 1.8, -132.75, 0.4, 3.8, 10.8, wallMat, 'aux_e');
+  addBox(9.6, 1.8, -127.5, 6.0, 3.8, 0.4, wallMat, 'aux_n');
+  addBox(9.6, 1.8, -138.0, 6.0, 3.8, 0.4, wallMat, 'aux_s');
+  addCeilingLamp(9.6, -132.75, 0xfbbf24, 1.4, 9, 24.6);
+  addBox(9.6, 1.1, -129.0, 1.8, 2.2, 1.1, rustMat, 'aux_rack');
+
+  const subBreakerBuilt = createBreakerBox(textures.rustMetal);
+  subBreakerBuilt.group.position.set(12.22, 0, -132.75);
+  subBreakerBuilt.group.rotation.y = -Math.PI / 2;
+  scene.add(subBreakerBuilt.group);
+  const substationBreaker = {
+    leverPivot: subBreakerBuilt.leverPivot,
+    ledMat: subBreakerBuilt.ledMat,
+    pulled: false,
+  };
+  interactables.push({
+    id: 'substation_breaker',
+    prompt: '[E] 補助変電ブレーカーを投入する',
+    position: new THREE.Vector3(11.75, 1.35, -132.75),
+    radius: 2.5,
+    mesh: subBreakerBuilt.group,
+    enabled: true,
+    onInteract: () => {
+      callbacks.onPullSubstationBreaker();
+    },
+  });
+
+  // Sector 4 Mid-Bulkhead Door4 at z = -146 (unlocked via substationBreaker)
+  addBox(-4.1, 1.8, -146, 5.2, 3.8, 0.5, wallMat, 's4_mid_l');
+  addBox(4.1, 1.8, -146, 5.2, 3.8, 0.5, wallMat, 's4_mid_r');
+  const door4Built = createShutterGate(textures.rustMetal, textures.rustMetalBump);
+  door4Built.group.position.set(0, 0, -146);
+  scene.add(door4Built.group);
+  const door4Collider: ColliderBox = {
+    id: 'door4',
+    minX: -1.6,
+    maxX: 1.6,
+    minZ: -146.3,
+    maxZ: -145.7,
+    active: true,
+  };
+  colliders.push(door4Collider);
+  const door4 = { ...door4Built, collider: door4Collider, open: false };
+
+  interactables.push({
+    id: 'door4_lock',
+    prompt: '[E] 試掘連絡坑道の隔壁を開放する',
+    position: new THREE.Vector3(0, 1.35, -145.5),
+    radius: 2.5,
+    mesh: door4Built.doorPanel,
+    enabled: true,
+    onInteract: () => {
+      callbacks.onOpenDoor4();
+    },
+  });
+
+  // South Excavation Passage (z: -146 to -176) leading into Sector 5 Command Room
+  addBox(0, -0.1, -161, 5.2, 0.2, 30.4, wetFloorMat);
+  addBox(0, 3.7, -161, 5.2, 0.2, 30.4, ceilingMat);
+  addBox(-2.6, 1.8, -161, 0.4, 3.8, 30.4, wallMat, 's4_pass_l');
+  addBox(2.6, 1.8, -161, 0.4, 3.8, 30.4, wallMat, 's4_pass_r');
+  for (let az = -148.5; az >= -172.0; az -= 4.5) {
+    const rib = createTunnelArchRib(4.8, 3.62, textures.rustMetal, textures.concreteWall);
+    rib.position.set(0, 0, az);
+    scene.add(rib);
+  }
+  addCeilingLamp(0, -152.0, 0x99f6e4, 1.2, 10, 26.2);
+  addCeilingLamp(0, -168.0, 0xf87171, 1.15, 9, 27.9);
+  addBloodDecal(0.3, 0.014, -161.0, -Math.PI / 2, 0.6, 2.2);
+
+  addBox(-1.9, 0.35, -154.0, 0.85, 0.7, 0.85, rustMat, 's4_pass_crate_log');
+  const logExcavationMesh = createTapeItem();
+  logExcavationMesh.position.set(-1.9, 0.71, -154.0);
+  logExcavationMesh.rotation.y = 0.25;
+  scene.add(logExcavationMesh);
+  interactables.push({
+    id: 'log_excavation',
+    prompt: '[E] 試掘坑道 作業班長の手記(04D)を確認',
+    position: new THREE.Vector3(-1.9, 0.85, -154.0),
+    radius: 2.3,
+    mesh: logExcavationMesh,
+    enabled: true,
+    onInteract: () => {
+      logExcavationMesh.visible = false;
+      callbacks.onPickupLog('log_excavation');
+    },
+  });
+
+  addBox(1.9, 0.35, -165.5, 0.85, 0.7, 0.85, rustMat, 's4_pass_crate_bat');
+  addBatteryPickup('battery_s4_pass', 1.9, 0.71, -165.5);
+
+  // =========================================================================
+  // SECTOR 5: 最深部・旧指令室（左右ウィング付）＆ 拡張脱出通路 (z: -176 to -238)
+  // =========================================================================
+  addBox(0, -0.1, -188, 13.4, 0.2, 24.4, floorMat);
+  addBox(0, 3.7, -188, 13.4, 0.2, 24.4, ceilingMat);
+  // Left wall with West Archive Wing doorway (z: -185.5..-188.8)
+  addBox(-6.7, 1.8, -180.75, 0.4, 3.8, 9.5, wallMat, 's5_left_n');
+  addBox(-6.7, 1.8, -194.5, 0.4, 3.8, 11.4, wallMat, 's5_left_s');
+  addBox(-6.7, 3.25, -187.15, 0.4, 0.9, 3.3, wallMat);
+  // Right wall with East Generator Wing doorway (z: -185.5..-188.8)
+  addBox(6.7, 1.8, -180.75, 0.4, 3.8, 9.5, wallMat, 's5_right_n');
+  addBox(6.7, 1.8, -194.5, 0.4, 3.8, 11.4, wallMat, 's5_right_s');
+  addBox(6.7, 3.25, -187.15, 0.4, 0.9, 3.3, wallMat);
+
+  addBox(-4.1, 1.8, -176, 5.2, 3.8, 0.4, wallMat, 's5_front_l');
+  addBox(4.1, 1.8, -176, 5.2, 3.8, 0.4, wallMat, 's5_front_r');
+  addBox(0, 3.25, -176, 3.2, 0.9, 0.4, wallMat);
+
+  // West Archive Wing (x: -10.8 to -6.7, z: -182 to -193)
+  addBox(-8.75, -0.1, -187.5, 4.3, 0.2, 11.4, floorMat);
+  addBox(-8.75, 3.7, -187.5, 4.3, 0.2, 11.4, ceilingMat);
+  addBox(-10.8, 1.8, -187.5, 0.4, 3.8, 11.4, wallMat, 'arch_w');
+  addBox(-8.75, 1.8, -182.0, 4.3, 3.8, 0.4, wallMat, 'arch_n');
+  addBox(-8.75, 1.8, -193.0, 4.3, 3.8, 0.4, wallMat, 'arch_s');
+  addCeilingLamp(-8.75, -187.5, 0x99f6e4, 1.3, 8, 28.1);
+
+  // East Generator Wing (x: +6.7 to +10.8, z: -182 to -193)
+  addBox(8.75, -0.1, -187.5, 4.3, 0.2, 11.4, floorMat);
+  addBox(8.75, 3.7, -187.5, 4.3, 0.2, 11.4, ceilingMat);
+  addBox(10.8, 1.8, -187.5, 0.4, 3.8, 11.4, wallMat, 'gen_e');
+  addBox(8.75, 1.8, -182.0, 4.3, 3.8, 0.4, wallMat, 'gen_n');
+  addBox(8.75, 1.8, -193.0, 4.3, 3.8, 0.4, wallMat, 'gen_s');
+  addCeilingLamp(8.75, -187.5, 0xfbbf24, 1.3, 8, 29.4);
+  addBox(9.3, 0.7, -187.5, 1.4, 1.4, 3.0, rustMat, 'gen_turbine');
+  addBox(8.0, 0.35, -190.5, 0.85, 0.7, 0.85, rustMat, 'gen_crate');
+  addBatteryPickup('battery_s5', 8.0, 0.71, -190.5);
+
+  addBox(8.0, 0.35, -184.5, 0.85, 0.7, 0.85, rustMat, 'gen_crate_log');
+  const logEscapeCamMesh = createTapeItem();
+  logEscapeCamMesh.position.set(8.0, 0.71, -184.5);
+  logEscapeCamMesh.rotation.y = -0.35;
+  scene.add(logEscapeCamMesh);
+  interactables.push({
+    id: 'log_escape_cam',
+    prompt: '[E] 予備発電室・監視カメラ点検記録(05B)を確認',
+    position: new THREE.Vector3(8.0, 0.85, -184.5),
+    radius: 2.3,
+    mesh: logEscapeCamMesh,
+    enabled: true,
+    onInteract: () => {
+      logEscapeCamMesh.visible = false;
+      callbacks.onPickupLog('log_escape_cam');
+    },
+  });
 
   // Support pillars & telemetry racks + ceiling trusses
-  for (const bz of [-122, -130, -138]) {
+  for (const bz of [-180, -188, -196]) {
     addCeilingBeam(0, bz, 13.4);
   }
   for (const px of [-3.5, 3.5]) {
-    for (const pz of [-124.5, -134.5]) {
+    for (const pz of [-182.5, -192.5]) {
       const col = createPillarAssembly(wallMat, textures.rustMetal);
       col.position.set(px, 0, pz);
       scene.add(col);
       colliders.push({
-        id: `s4_col_${px}_${pz}`,
+        id: `s5_col_${px}_${pz}`,
         minX: px - 0.35,
         maxX: px + 0.35,
         minZ: pz - 0.35,
@@ -3878,25 +4301,25 @@ export function buildSubwayWorld(
         active: true,
       });
     }
-    addBox(px * 1.55, 1.2, -125.0, 0.9, 2.4, 2.2, rustMat, `s4_rack_${px}`);
+    addBox(px * 1.55, 1.2, -183.0, 0.9, 2.4, 2.2, rustMat, `s5_rack_${px}`);
   }
 
-  addSign(0, 2.75, -118.3, Math.PI, '旧地下鉄 指令室', 'RESTRICTED COMMAND ROOM', '#991b1b');
-  addSign(0, 2.85, -141.6, 0, '緊急脱出リフト', 'EMERGENCY LIFT', '#15803d');
-  addSign(-6.45, 2.35, -129.15, Math.PI / 2, '資料保管室', 'ARCHIVE ROOM', '#475569');
-  addSign(6.45, 2.35, -129.15, -Math.PI / 2, '予備発電室', 'GENERATOR ROOM', '#9a5b25');
-  addBloodDecal(0, 0.014, -127.5, -Math.PI / 2, 0.2, 2.4);
+  addSign(0, 2.75, -176.3, Math.PI, '旧地下鉄 指令室', 'RESTRICTED COMMAND ROOM', '#991b1b');
+  addSign(0, 2.85, -199.6, 0, '緊急脱出リフト', 'EMERGENCY LIFT', '#15803d');
+  addSign(-6.45, 2.35, -187.15, Math.PI / 2, '資料保管室', 'ARCHIVE ROOM', '#475569');
+  addSign(6.45, 2.35, -187.15, -Math.PI / 2, '予備発電室', 'GENERATOR ROOM', '#9a5b25');
+  addBloodDecal(0, 0.014, -185.5, -Math.PI / 2, 0.2, 2.4);
 
   // Archive Wing Crate + Log Bunker (hints escape gimmicks + West Duct bypass!)
-  addBox(-9.5, 0.35, -129.5, 0.9, 0.7, 0.9, rustMat, 'crate_log_bunker');
+  addBox(-9.5, 0.35, -187.5, 0.9, 0.7, 0.9, rustMat, 'crate_log_bunker');
   const logBunkerMesh = createTapeItem();
-  logBunkerMesh.position.set(-9.5, 0.71, -129.5);
+  logBunkerMesh.position.set(-9.5, 0.71, -187.5);
   logBunkerMesh.rotation.y = 0.55;
   scene.add(logBunkerMesh);
   interactables.push({
     id: 'log_bunker',
     prompt: '[E] 指令室・脱出手順書(05)を確認',
-    position: new THREE.Vector3(-9.5, 0.85, -129.5),
+    position: new THREE.Vector3(-9.5, 0.85, -187.5),
     radius: 2.3,
     mesh: logBunkerMesh,
     enabled: true,
@@ -3907,15 +4330,15 @@ export function buildSubwayWorld(
   });
 
   // Central Command Console + Final Secret Tape
-  addBox(0, 0.48, -130, 2.2, 0.96, 1.1, rustMat, 'cmd_console');
+  addBox(0, 0.48, -188, 2.2, 0.96, 1.1, rustMat, 'cmd_console');
   const finalTapeMesh = createTapeItem();
   finalTapeMesh.scale.setScalar(1.35);
-  finalTapeMesh.position.set(0, 0.98, -130);
+  finalTapeMesh.position.set(0, 0.98, -188);
   scene.add(finalTapeMesh);
   interactables.push({
     id: 'final_tape',
     prompt: '[E] 機密記録テープ（真相記録）を回収する',
-    position: new THREE.Vector3(0, 1.0, -130),
+    position: new THREE.Vector3(0, 1.0, -188),
     radius: 2.5,
     mesh: finalTapeMesh,
     enabled: true,
@@ -3926,67 +4349,72 @@ export function buildSubwayWorld(
   });
 
   // Command room lamps + emergency sirens (turn red on climax!)
-  addCeilingLamp(0, -130, 0x99f6e4, 2.0, 15, 22.5);
-  addCeilingLamp(0, -148.5, 0xf87171, 1.2, 10, 26.4);
-  addCeilingLamp(0, -159.5, 0xf87171, 1.2, 10, 31.1);
-  for (const sz of [-123, -137, -148, -158]) {
+  addCeilingLamp(0, -188, 0x99f6e4, 2.0, 15, 22.5);
+  addCeilingLamp(0, -207.5, 0xf87171, 1.2, 10, 26.4);
+  addCeilingLamp(0, -220.5, 0xf87171, 1.2, 10, 31.1);
+  addCeilingLamp(0, -230.5, 0xf87171, 1.2, 10, 35.8);
+  for (const sz of [-181, -195, -206, -218, -230]) {
     const sl = new THREE.PointLight(0xef4444, 0, 14, 1.6);
     sl.position.set(0, 3.3, sz);
     scene.add(sl);
     sirenLights.push(sl);
   }
 
-  // Exit wall z = -142 with Shutter 4 (opens on final tape pickup!)
-  addBox(-4.1, 1.8, -142, 5.2, 3.8, 0.5, wallMat, 's4_exit_l');
-  addBox(4.1, 1.8, -142, 5.2, 3.8, 0.5, wallMat, 's4_exit_r');
+  // Exit wall z = -200 with Shutter 4 (opens on final tape pickup!)
+  addBox(-4.1, 1.8, -200, 5.2, 3.8, 0.5, wallMat, 's5_exit_l');
+  addBox(4.1, 1.8, -200, 5.2, 3.8, 0.5, wallMat, 's5_exit_r');
   const shutter4Built = createShutterGate(textures.rustMetal, textures.rustMetalBump);
-  shutter4Built.group.position.set(0, 0, -142);
+  shutter4Built.group.position.set(0, 0, -200);
   scene.add(shutter4Built.group);
   const shutter4Collider: ColliderBox = {
     id: 'shutter4',
     minX: -1.6,
     maxX: 1.6,
-    minZ: -142.3,
-    maxZ: -141.7,
+    minZ: -200.3,
+    maxZ: -199.7,
     active: true,
   };
   colliders.push(shutter4Collider);
   const shutter4 = { ...shutter4Built, collider: shutter4Collider, open: false };
 
-  // Extended Escape Corridor (z: -142 to -167) + West Maintenance Duct Bypass!
-  addBox(0, -0.1, -154.5, 4.4, 0.2, 26.0, floorMat);
-  addBox(0, 3.7, -154.5, 4.4, 0.2, 26.0, ceilingMat);
-  addBox(2.2, 1.8, -154.5, 0.4, 3.8, 26.0, wallMat, 'esc_r');
+  // Extended Escape Corridor (z: -200 to -238, length 38m) + West Maintenance Duct Bypass!
+  addBox(0, -0.1, -219.0, 4.4, 0.2, 38.4, floorMat);
+  addBox(0, 3.7, -219.0, 4.4, 0.2, 38.4, ceilingMat);
+  addBox(2.2, 1.8, -219.0, 0.4, 3.8, 38.4, wallMat, 'esc_r');
 
-  // Left escape wall with two Duct openings: z -145..-147.8 & z -155..-157.8
-  addBox(-2.2, 1.8, -143.5, 0.4, 3.8, 3.0, wallMat, 'esc_l_1');
-  addBox(-2.2, 1.8, -151.4, 0.4, 3.8, 7.2, wallMat, 'esc_l_2');
-  addBox(-2.2, 1.8, -162.65, 0.4, 3.8, 9.7, wallMat, 'esc_l_3');
-  addBox(-2.2, 3.25, -146.4, 0.4, 0.9, 2.8, wallMat);
-  addBox(-2.2, 3.25, -156.4, 0.4, 0.9, 2.8, wallMat);
+  // Left escape wall with two Duct openings: z -204..-206.8 & z -215..-217.8
+  addBox(-2.2, 1.8, -202.0, 0.4, 3.8, 4.0, wallMat, 'esc_l_1');
+  addBox(-2.2, 1.8, -210.9, 0.4, 3.8, 8.2, wallMat, 'esc_l_2');
+  addBox(-2.2, 1.8, -228.0, 0.4, 3.8, 20.4, wallMat, 'esc_l_3');
+  addBox(-2.2, 3.25, -205.4, 0.4, 0.9, 2.8, wallMat);
+  addBox(-2.2, 3.25, -216.4, 0.4, 0.9, 2.8, wallMat);
 
-  // West Maintenance Duct Bypass (x: -5.8 to -2.2, z: -144.2 to -158.6)
-  addBox(-4.0, -0.1, -151.4, 3.8, 0.2, 14.6, floorMat);
-  addBox(-4.0, 3.7, -151.4, 3.8, 0.2, 14.6, ceilingMat);
-  addBox(-5.8, 1.8, -151.4, 0.4, 3.8, 14.6, wallMat, 'duct_w');
-  addBox(-4.0, 1.8, -144.2, 3.8, 3.8, 0.4, wallMat, 'duct_n');
-  addBox(-4.0, 1.8, -158.6, 3.8, 3.8, 0.4, wallMat, 'duct_s');
-  addCeilingLamp(-4.0, -151.4, 0xfbbf24, 1.2, 9, 34.5);
-  addSign(-1.95, 2.35, -146.4, Math.PI / 2, '保守ダクト迂回路', 'BYPASS DUCT', '#15803d');
+  // West Maintenance Duct Bypass (x: -5.8 to -2.2, z: -203.2 to -218.6)
+  addBox(-4.0, -0.1, -210.9, 3.8, 0.2, 15.6, floorMat);
+  addBox(-4.0, 3.7, -210.9, 3.8, 0.2, 15.6, ceilingMat);
+  addBox(-5.8, 1.8, -210.9, 0.4, 3.8, 15.6, wallMat, 'duct_w');
+  addBox(-4.0, 1.8, -203.2, 3.8, 3.8, 0.4, wallMat, 'duct_n');
+  addBox(-4.0, 1.8, -218.6, 3.8, 3.8, 0.4, wallMat, 'duct_s');
+  addCeilingLamp(-4.0, -210.9, 0xfbbf24, 1.2, 9, 34.5);
+  addSign(-1.95, 2.35, -205.4, Math.PI / 2, '保守ダクト迂回路', 'BYPASS DUCT', '#15803d');
 
   // Escape Corridor Tunnel Arch Ribs
-  for (let az = -144; az >= -164; az -= 4.0) {
+  for (let az = -202; az >= -234; az -= 4.0) {
     const rib = createTunnelArchRib(4.0, 3.62, textures.rustMetal, textures.concreteWall);
     rib.position.set(0, 0, az);
     scene.add(rib);
   }
 
-  // Escape Gimmick 1: High-Pressure Steam Pipe & Wheel Valve (x: +1.88, z: -146.5)
+  // Emergency sprint battery in the extended final corridor
+  addBox(1.75, 0.35, -224.5, 0.6, 0.7, 0.7, rustMat, 'esc_crate_bat');
+  addBatteryPickup('battery_s5_esc', 1.75, 0.71, -224.5);
+
+  // Escape Gimmick 1: High-Pressure Steam Pipe & Wheel Valve (x: +1.88, z: -205.5)
   const valvePipe = new THREE.Mesh(
     track(new THREE.CylinderGeometry(0.11, 0.11, 3.6, 10)),
     rustMat,
   );
-  valvePipe.position.set(1.92, 1.8, -146.5);
+  valvePipe.position.set(1.92, 1.8, -205.5);
   scene.add(valvePipe);
 
   const steamNozzle = new THREE.Mesh(
@@ -3994,11 +4422,11 @@ export function buildSubwayWorld(
     rustMat,
   );
   steamNozzle.rotation.z = Math.PI / 2;
-  steamNozzle.position.set(1.75, 1.6, -146.5);
+  steamNozzle.position.set(1.75, 1.6, -205.5);
   scene.add(steamNozzle);
 
   const wheelPivot = new THREE.Group();
-  wheelPivot.position.set(1.74, 1.32, -146.5);
+  wheelPivot.position.set(1.74, 1.32, -205.5);
   wheelPivot.rotation.y = -Math.PI / 2;
   const wheelMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -4029,7 +4457,7 @@ export function buildSubwayWorld(
     }),
   );
   const steamCloud = new THREE.Group();
-  steamCloud.position.set(0.1, 1.35, -146.5);
+  steamCloud.position.set(0.1, 1.35, -205.5);
   steamCloud.visible = false;
   for (let i = 0; i < 5; i++) {
     const puff = new THREE.Mesh(
@@ -4051,7 +4479,7 @@ export function buildSubwayWorld(
   interactables.push({
     id: 'steam_valve',
     prompt: '[E] 高圧蒸気バルブを開放する（怪異を足止め）',
-    position: new THREE.Vector3(1.65, 1.35, -146.5),
+    position: new THREE.Vector3(1.65, 1.35, -205.5),
     radius: 2.5,
     mesh: wheelPivot,
     enabled: false,
@@ -4062,19 +4490,19 @@ export function buildSubwayWorld(
     },
   });
 
-  // Escape Gimmick 2: Secondary Isolation Shutter (z = -153.5) + Bypass Switch (x = -1.85, z = -151.6)
-  addBox(-1.82, 1.8, -153.5, 0.45, 3.8, 0.5, wallMat, 'esc_gate_l');
-  addBox(1.82, 1.8, -153.5, 0.45, 3.8, 0.5, wallMat, 'esc_gate_r');
+  // Escape Gimmick 2: Secondary Isolation Shutter (z = -213.0) + Bypass Switch (x = -1.9, z = -211.0)
+  addBox(-1.82, 1.8, -213.0, 0.45, 3.8, 0.5, wallMat, 'esc_gate_l');
+  addBox(1.82, 1.8, -213.0, 0.45, 3.8, 0.5, wallMat, 'esc_gate_r');
   const escapeGateBuilt = createShutterGate(textures.rustMetal, textures.rustMetalBump);
-  escapeGateBuilt.group.position.set(0, 0, -153.5);
+  escapeGateBuilt.group.position.set(0, 0, -213.0);
   escapeGateBuilt.doorPanel.position.y = 4.5;
   scene.add(escapeGateBuilt.group);
   const escapeGateCollider: ColliderBox = {
     id: 'escape_gate',
     minX: -1.65,
     maxX: 1.65,
-    minZ: -153.8,
-    maxZ: -153.2,
+    minZ: -213.3,
+    maxZ: -212.7,
     active: false,
   };
   colliders.push(escapeGateCollider);
@@ -4085,7 +4513,7 @@ export function buildSubwayWorld(
   };
 
   const escapeSwitchBuilt = createBreakerBox(textures.rustMetal);
-  escapeSwitchBuilt.group.position.set(-1.9, 0, -151.6);
+  escapeSwitchBuilt.group.position.set(-1.9, 0, -211.0);
   escapeSwitchBuilt.group.rotation.y = Math.PI / 2;
   scene.add(escapeSwitchBuilt.group);
   const escapeSwitch = {
@@ -4093,12 +4521,12 @@ export function buildSubwayWorld(
     ledMat: escapeSwitchBuilt.ledMat,
     pulled: false,
   };
-  addSign(0, 2.95, -153.2, 0, '緊急隔離シャッター', 'BYPASS SWITCH OR DUCT', '#9a5b25');
+  addSign(0, 2.95, -212.7, 0, '緊急隔離シャッター', 'BYPASS SWITCH OR DUCT', '#9a5b25');
 
   interactables.push({
     id: 'escape_switch',
     prompt: '[E] 隔離シャッター迂回レバーを引く',
-    position: new THREE.Vector3(-1.65, 1.35, -151.6),
+    position: new THREE.Vector3(-1.65, 1.35, -211.0),
     radius: 2.5,
     mesh: escapeSwitchBuilt.group,
     enabled: false,
@@ -4109,24 +4537,24 @@ export function buildSubwayWorld(
     },
   });
 
-  // Escape Gimmick 3: Elevator Exit at z = -165.5 (doors start CLOSED; call delay 1.8s)
+  // Escape Gimmick 3: Elevator Exit at z = -235.0 (doors start CLOSED; call delay 1.8s)
   const elevatorBuilt = createElevatorExit(textures.rustMetal);
-  elevatorBuilt.group.position.set(0, 0, -165.5);
+  elevatorBuilt.group.position.set(0, 0, -235.0);
   elevatorBuilt.leftDoor.position.x = -0.56;
   elevatorBuilt.rightDoor.position.x = 0.56;
   elevatorBuilt.statusLight.color.setHex(0xef4444);
   elevatorBuilt.statusLight.emissive.setHex(0xef4444);
   scene.add(elevatorBuilt.group);
   const elevatorLight = new THREE.PointLight(0x4ade80, 2.0, 8, 1.5);
-  elevatorLight.position.set(0, 2.6, -166.2);
+  elevatorLight.position.set(0, 2.6, -235.7);
   scene.add(elevatorLight);
-  colliders.push({ minX: -2.0, maxX: 2.0, minZ: -168.1, maxZ: -167.4, active: true });
+  colliders.push({ minX: -2.0, maxX: 2.0, minZ: -237.6, maxZ: -236.9, active: true });
   const elevatorDoorCollider: ColliderBox = {
     id: 'elevator_door_lock',
     minX: -1.45,
     maxX: 1.45,
-    minZ: -165.7,
-    maxZ: -165.2,
+    minZ: -235.2,
+    maxZ: -234.7,
     active: true,
   };
   colliders.push(elevatorDoorCollider);
@@ -4142,7 +4570,7 @@ export function buildSubwayWorld(
   interactables.push({
     id: 'elevator_btn',
     prompt: '[E] 非常リフトを呼び出す',
-    position: new THREE.Vector3(0, 1.25, -165.0),
+    position: new THREE.Vector3(0, 1.25, -234.5),
     radius: 2.8,
     mesh: elevatorBuilt.group,
     enabled: false,
@@ -4163,11 +4591,13 @@ export function buildSubwayWorld(
     shutter1,
     door2,
     door3,
+    door4,
     shutter4,
     escapeGate,
     steamValve,
     escapeSwitch,
     breaker: breakerState,
+    substationBreaker,
     officeDoor,
     officeLamp,
     subwayCar,
@@ -4238,6 +4668,11 @@ export class HorrorEngine {
   private entityFootstepAccum = 0;
   private stamina = 100;
   private battery = 100;
+  private batteryOutTimer = 0;
+  private readonly batteryOutDuration = 3.6;
+  private batteryOutFootstepAccum = 0;
+  private lowBatteryWarned = false;
+  private criticalBatteryWarned = false;
   private flashlightOn = true;
   private timecodeSeconds = 0;
 
@@ -4259,6 +4694,7 @@ export class HorrorEngine {
   private hasMainFuse = false;
   private hasMasterKey = false;
   private breakerPulled = false;
+  private substationBreakerPulled = false;
   private finalTapeCollected = false;
   private collectedLogs: TruthLog[] = [];
   private scareCount = 0;
@@ -4276,6 +4712,9 @@ export class HorrorEngine {
   private entityVisible = false;
   private entityTimer = 0;
   private entityChaseActive = false;
+  private chaseIntroTimer = 0;
+  private chaseIntroTargetX = 0;
+  private chaseIntroTargetZ = -179.0;
   private pendingBreakerScare = false;
   private safeRoomPhase:
     | 'idle'
@@ -4293,8 +4732,17 @@ export class HorrorEngine {
   private elevatorWaitTimer = 0;
   private elevatorCutsceneTimer = 0;
   private elevatorScareFired = false;
+  private elevatorDiveStartX = 0;
+  private elevatorDiveStartZ = -234.0;
+  private elevatorDiveStartYaw = 0;
+  private elevatorDiveYOffset = 0;
+  private elevatorDoorCloseStarted = false;
+  private elevatorDoorSlammed = false;
+  private elevatorChaseStartX = 0;
+  private elevatorChaseStartZ = -223.0;
 
-  // Visual FX state
+  // Visual FX & Brightness state
+  private brightness = 0;
   private vhsGlitch = 0;
   private cameraShake = 0;
   private flashStrength = 0;
@@ -4325,6 +4773,7 @@ export class HorrorEngine {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.brightness = this.loadSavedBrightness();
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -4346,16 +4795,16 @@ export class HorrorEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x030405);
-    this.scene.fog = new THREE.FogExp2(0x030405, 0.068);
+    this.scene.fog = new THREE.FogExp2(0x030405, 0.072);
 
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.envMap = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = this.envMap;
-    this.scene.environmentIntensity = 0.14;
+    this.scene.environmentIntensity = 0.05;
     pmremGenerator.dispose();
 
     // Oppressive underground darkness (flashlight genuinely required)
-    this.hemiLight = new THREE.HemisphereLight(0x202926, 0x050607, 0.18);
+    this.hemiLight = new THREE.HemisphereLight(0x202926, 0x050607, 0.055);
     this.scene.add(this.hemiLight);
 
     const initialFov = width / height < 0.85 ? 86 : 72;
@@ -4363,17 +4812,17 @@ export class HorrorEngine {
     this.camera.position.copy(this.playerPos);
 
     // Minimal close-range bounce so pitch black stays dark beyond arm's reach
-    this.cameraFillLight = new THREE.PointLight(0xdbeafe, 0.28, 4.5, 1.5);
+    this.cameraFillLight = new THREE.PointLight(0xdbeafe, 0.09, 2.4, 1.6);
     this.scene.add(this.cameraFillLight);
 
     // Player Flashlight (primary high-contrast beam in deep darkness)
     this.flashlight = new THREE.SpotLight(
       0xfff8eb,
-      24.5,
-      36,
-      Math.PI / 4.3,
-      0.7,
-      1.08,
+      42.0,
+      44,
+      Math.PI / 4.2,
+      0.62,
+      1.02,
     );
     this.flashlight.castShadow = !this.isSoftwareGl;
     this.flashlight.shadow.mapSize.width = 1024;
@@ -4396,6 +4845,8 @@ export class HorrorEngine {
       onToggleOfficeDoor: () => this.handleToggleOfficeDoor(),
       onOpenDoor2: () => this.handleOpenDoor2(),
       onOpenDoor3: () => this.handleOpenDoor3(),
+      onPullSubstationBreaker: () => this.handlePullSubstationBreaker(),
+      onOpenDoor4: () => this.handleOpenDoor4(),
       onPickupLog: (id) => this.handlePickupLog(id),
       onPickupBattery: (id, obj) => this.handlePickupBattery(id, obj),
       onPickupFinalTape: () => this.handlePickupFinalTape(),
@@ -4423,12 +4874,12 @@ export class HorrorEngine {
     dCtx.fillRect(0, 0, 32, 32);
     this.dustTex = new THREE.CanvasTexture(dustCanvas);
 
-    const dustCount = 360;
+    const dustCount = 460;
     const dustPositions = new Float32Array(dustCount * 3);
     for (let i = 0; i < dustCount; i++) {
       dustPositions[i * 3] = (Math.random() - 0.5) * 20;
       dustPositions[i * 3 + 1] = 0.25 + Math.random() * 3.1;
-      dustPositions[i * 3 + 2] = 9 - Math.random() * 175;
+      dustPositions[i * 3 + 2] = 9 - Math.random() * 248;
     }
     this.dustGeo = new THREE.BufferGeometry();
     this.dustGeo.setAttribute(
@@ -4452,10 +4903,13 @@ export class HorrorEngine {
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.vhsPass = new ShaderPass(VHSShader);
       this.vhsPass.uniforms.uResolution.value.set(width, height);
+      this.vhsPass.uniforms.uBrightness.value = this.brightness / 100;
       this.composer.addPass(this.vhsPass);
 
       this.renderer.compile(this.scene, this.camera);
     }
+
+    this.applyBrightness();
 
     // Bind events
     this.boundResize = () => this.onResize();
@@ -4521,6 +4975,17 @@ export class HorrorEngine {
   public startGame(): void {
     this.audio.unlock();
     this.resetWorldState();
+    this.phase = 'intro_story';
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+    this.pushHud(true);
+  }
+
+  public finishIntroStory(): void {
+    if (this.phase !== 'intro_story') return;
+    this.audio.unlock();
+    this.audio.playFlashlightClick();
     this.phase = 'playing';
     this.showSubtitle(
       '「妹・美咲が消えた旧地下鉄の廃駅。左手のロッカー室でヒューズを探し、配電室の電源を入れろ。」',
@@ -4528,6 +4993,19 @@ export class HorrorEngine {
     );
     this.requestLockSafe();
     this.pushHud(true);
+  }
+
+  public finishEndingStory(): void {
+    if (this.phase !== 'ending_story') return;
+    this.audio.unlock();
+    this.audio.playFlashlightClick();
+    this.phase = 'ending';
+    this.pushHud(true);
+  }
+
+  public playStoryStepSound(): void {
+    this.audio.unlock();
+    this.audio.playFlashlightClick();
   }
 
   public resumeGame(): void {
@@ -4590,13 +5068,20 @@ export class HorrorEngine {
     } else if (sector === 3) {
       this.playerPos.set(0, PLAYER_EYE_HEIGHT, -78.5);
       this.yaw = 0;
+    } else if (sector === 4) {
+      this.playerPos.set(0, PLAYER_EYE_HEIGHT, -120.5);
+      this.yaw = 0;
     } else {
-      this.playerPos.set(0, PLAYER_EYE_HEIGHT, this.finalTapeCollected ? -133.5 : -120.5);
+      this.playerPos.set(0, PLAYER_EYE_HEIGHT, this.finalTapeCollected ? -191.5 : -178.5);
       this.yaw = 0;
     }
     this.pitch = 0;
     this.stamina = 100;
-    this.battery = Math.max(this.battery, 55);
+    this.battery = Math.max(this.battery, 75);
+    this.batteryOutTimer = 0;
+    this.batteryOutFootstepAccum = 0;
+    this.lowBatteryWarned = false;
+    this.criticalBatteryWarned = false;
     this.flashlightOn = true;
     this.entityVisible = false;
     this.entity.group.visible = false;
@@ -4605,14 +5090,16 @@ export class HorrorEngine {
     this.elevatorWaitTimer = 0;
     this.elevatorCutsceneTimer = 0;
     this.elevatorScareFired = false;
+    this.elevatorDiveYOffset = 0;
+    this.elevatorDoorCloseStarted = false;
+    this.elevatorDoorSlammed = false;
+    this.chaseIntroTimer = 0;
     this.deathReason = '';
     this.entityChaseActive = this.finalTapeCollected;
-    this.cameraFillLight.color.setHex(0xdbeafe);
-    this.cameraFillLight.intensity = 0.28;
-    this.cameraFillLight.distance = 4.5;
+    this.applyBrightness();
 
     if (this.finalTapeCollected) {
-      // Reset escape gimmicks cleanly so player can replay the Sector 4 escape run fairly
+      // Reset escape gimmicks cleanly so player can replay the Sector 5 escape run fairly
       this.world.steamValve.used = false;
       this.world.steamValve.wheelPivot.rotation.z = 0;
       this.world.steamValve.steamCloud.visible = false;
@@ -4642,7 +5129,7 @@ export class HorrorEngine {
         }
       });
 
-      this.entity.group.position.set(3.8, 0, -120.5);
+      this.entity.group.position.set(2.8, 0, -178.5);
       this.entityVisible = true;
       this.entity.group.visible = true;
       this.entityMode = 'rush';
@@ -4667,6 +5154,69 @@ export class HorrorEngine {
     this.pushHud(true);
   }
 
+  public setBrightness(value: number): void {
+    const clamped = THREE.MathUtils.clamp(Math.round(value / 5) * 5, -30, 45);
+    this.brightness = clamped;
+    try {
+      window.localStorage.setItem('subway_vhs_brightness', String(clamped));
+    } catch {
+      // Ignore storage restrictions
+    }
+    this.applyBrightness();
+    this.pushHud(true);
+  }
+
+  private loadSavedBrightness(): number {
+    try {
+      const raw = window.localStorage.getItem('subway_vhs_brightness');
+      if (raw === null) return 0;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return 0;
+      return THREE.MathUtils.clamp(Math.round(parsed / 5) * 5, -30, 45);
+    } catch {
+      return 0;
+    }
+  }
+
+  private applyBrightness(): void {
+    const b = this.brightness / 100;
+    this.renderer.toneMappingExposure = THREE.MathUtils.clamp(
+      0.95 + b * 0.65,
+      0.68,
+      1.25,
+    );
+    this.hemiLight.intensity = THREE.MathUtils.clamp(
+      0.055 + b * 0.14,
+      0.02,
+      0.12,
+    );
+    this.scene.environmentIntensity = THREE.MathUtils.clamp(
+      0.05 + b * 0.10,
+      0.02,
+      0.095,
+    );
+    if (this.vhsPass) {
+      this.vhsPass.uniforms.uBrightness.value = b;
+    }
+    if (
+      this.phase !== 'jumpscare_dead' &&
+      this.chaseIntroTimer <= 0 &&
+      !this.world?.elevator.closing
+    ) {
+      this.cameraFillLight.color.setHex(0xdbeafe);
+      this.cameraFillLight.intensity = THREE.MathUtils.clamp(
+        0.09 + b * 0.20,
+        0.03,
+        0.18,
+      );
+      this.cameraFillLight.distance = THREE.MathUtils.clamp(
+        2.4 + b * 2.2,
+        1.6,
+        3.4,
+      );
+    }
+  }
+
   public unlockAudio(): void {
     this.audio.unlock();
   }
@@ -4677,7 +5227,13 @@ export class HorrorEngine {
   }
 
   public applyTouchLook(dx: number, dy: number): void {
-    if (this.phase !== 'playing') return;
+    if (
+      this.phase !== 'playing' ||
+      this.chaseIntroTimer > 0 ||
+      this.world.elevator.closing
+    ) {
+      return;
+    }
     this.yaw -= dx * 0.0068;
     this.pitch -= dy * 0.0052;
     this.pitch = THREE.MathUtils.clamp(this.pitch, -1.25, 1.25);
@@ -4693,13 +5249,26 @@ export class HorrorEngine {
   public toggleFlashlight(): void {
     if (this.phase !== 'playing') return;
     this.audio.unlock();
+    if (this.battery <= 0) {
+      this.flashlightOn = false;
+      this.audio.playFlashlightClick();
+      this.showSubtitle('バッテリーが完全に切れている……！予備電池を探せ！', 2.4);
+      this.pushHud(true);
+      return;
+    }
     this.flashlightOn = !this.flashlightOn;
     this.audio.playFlashlightClick();
     this.pushHud(true);
   }
 
   public triggerInteract(): void {
-    if (this.phase !== 'playing') return;
+    if (
+      this.phase !== 'playing' ||
+      this.chaseIntroTimer > 0 ||
+      this.world.elevator.closing
+    ) {
+      return;
+    }
     this.audio.unlock();
     this.tryInteract();
   }
@@ -4728,6 +5297,10 @@ export class HorrorEngine {
     this.pitch = 0;
     this.stamina = 100;
     this.battery = 100;
+    this.batteryOutTimer = 0;
+    this.batteryOutFootstepAccum = 0;
+    this.lowBatteryWarned = false;
+    this.criticalBatteryWarned = false;
     this.flashlightOn = true;
     this.virtualMoveX = 0;
     this.virtualMoveY = 0;
@@ -4736,6 +5309,7 @@ export class HorrorEngine {
     this.hasMainFuse = false;
     this.hasMasterKey = false;
     this.breakerPulled = false;
+    this.substationBreakerPulled = false;
     this.finalTapeCollected = false;
     this.collectedLogs = [];
     this.scareCount = 0;
@@ -4747,6 +5321,7 @@ export class HorrorEngine {
     this.entityVisible = false;
     this.entity.group.visible = false;
     this.entityChaseActive = false;
+    this.chaseIntroTimer = 0;
     this.entityTimer = 0;
     this.pendingBreakerScare = false;
     this.safeRoomPhase = 'idle';
@@ -4758,18 +5333,24 @@ export class HorrorEngine {
     this.elevatorWaitTimer = 0;
     this.elevatorCutsceneTimer = 0;
     this.elevatorScareFired = false;
+    this.elevatorDiveYOffset = 0;
+    this.elevatorDoorCloseStarted = false;
+    this.elevatorDoorSlammed = false;
     this.vhsGlitch = 0;
     this.cameraShake = 0;
     this.flashStrength = 0;
-    this.cameraFillLight.color.setHex(0xdbeafe);
-    this.cameraFillLight.intensity = 0.28;
-    this.cameraFillLight.distance = 4.5;
+    this.applyBrightness();
 
     // Reset world objects
     this.world.breaker.pulled = false;
     this.world.breaker.leverPivot.rotation.x = -0.6;
     this.world.breaker.ledMat.color.setHex(0xef4444);
     this.world.breaker.ledMat.emissive.setHex(0xef4444);
+
+    this.world.substationBreaker.pulled = false;
+    this.world.substationBreaker.leverPivot.rotation.x = -0.6;
+    this.world.substationBreaker.ledMat.color.setHex(0xef4444);
+    this.world.substationBreaker.ledMat.emissive.setHex(0xef4444);
 
     this.world.shutter1.open = false;
     this.world.shutter1.doorPanel.position.y = 1.525;
@@ -4782,6 +5363,10 @@ export class HorrorEngine {
     this.world.door3.open = false;
     this.world.door3.doorPanel.position.y = 1.525;
     this.world.door3.collider.active = true;
+
+    this.world.door4.open = false;
+    this.world.door4.doorPanel.position.y = 1.525;
+    this.world.door4.collider.active = true;
 
     this.world.shutter4.open = false;
     this.world.shutter4.doorPanel.position.y = 1.525;
@@ -4878,10 +5463,12 @@ export class HorrorEngine {
     if (this.phase === 'playing') {
       if (!this.heldKeys.has(e.code)) {
         if (e.code === 'KeyF') {
-          this.flashlightOn = !this.flashlightOn;
-          this.audio.playFlashlightClick();
-          this.pushHud(true);
-        } else if (e.code === 'KeyE') {
+          this.toggleFlashlight();
+        } else if (
+          e.code === 'KeyE' &&
+          this.chaseIntroTimer <= 0 &&
+          !this.world.elevator.closing
+        ) {
           this.tryInteract();
         } else if (e.code === 'KeyM') {
           this.toggleMute();
@@ -4892,7 +5479,11 @@ export class HorrorEngine {
       this.heldKeys.add(e.code);
     } else if (this.phase === 'paused' && e.code === 'Escape') {
       this.resumeGame();
-    } else if (this.phase === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
+    } else if (
+      this.phase === 'title' &&
+      !(e.target instanceof HTMLInputElement) &&
+      (e.code === 'Enter' || e.code === 'Space')
+    ) {
       e.preventDefault();
       this.startGame();
     } else if (this.phase === 'jumpscare_dead' && (e.code === 'Enter' || e.code === 'KeyR')) {
@@ -4913,13 +5504,23 @@ export class HorrorEngine {
       this.isDraggingLook = true;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-    } else if (e.button === 0) {
+    } else if (
+      e.button === 0 &&
+      this.chaseIntroTimer <= 0 &&
+      !this.world.elevator.closing
+    ) {
       this.tryInteract();
     }
   }
 
   private onMouseMove(e: MouseEvent): void {
-    if (this.phase !== 'playing') return;
+    if (
+      this.phase !== 'playing' ||
+      this.chaseIntroTimer > 0 ||
+      this.world.elevator.closing
+    ) {
+      return;
+    }
     if (performance.now() - this.lastTouchAt < 800) return;
     const sensitivity = 0.0023;
     if (this.pointerLocked) {
@@ -5119,7 +5720,46 @@ export class HorrorEngine {
     this.world.door3.collider.active = false;
     const d3 = this.world.interactables.find((i) => i.id === 'door3_lock');
     if (d3) d3.enabled = false;
-    this.showSubtitle('最深部「旧指令室」へ到達。中央の機密テープを回収しろ。', 4.5);
+    this.showSubtitle(
+      '旧地下変電所へ到達。西の試掘坑道と東の補助変電制御室を調べ、電力を復旧させろ。',
+      5.0,
+    );
+  }
+
+  private handlePullSubstationBreaker(): void {
+    if (this.substationBreakerPulled) return;
+    this.substationBreakerPulled = true;
+    this.world.substationBreaker.pulled = true;
+    this.world.substationBreaker.leverPivot.rotation.x = 0.65;
+    this.world.substationBreaker.ledMat.color.setHex(0x22c55e);
+    this.world.substationBreaker.ledMat.emissive.setHex(0x22c55e);
+    this.audio.playBreakerSwitch();
+    const sb = this.world.interactables.find((i) => i.id === 'substation_breaker');
+    if (sb) sb.enabled = false;
+    this.showSubtitle(
+      '補助変電ブレーカーを投入した！南側の試掘連絡坑道の隔壁が開くようになった。',
+      4.5,
+    );
+  }
+
+  private handleOpenDoor4(): void {
+    if (!this.substationBreakerPulled) {
+      this.audio.playFlashlightClick();
+      this.showSubtitle(
+        '電力が遮断されている。東側の補助変電制御室でブレーカーを投入しろ。',
+        3.5,
+      );
+      return;
+    }
+    this.audio.playGateGrind();
+    this.world.door4.open = true;
+    this.world.door4.collider.active = false;
+    const d4 = this.world.interactables.find((i) => i.id === 'door4_lock');
+    if (d4) d4.enabled = false;
+    this.showSubtitle(
+      '試掘連絡坑道の隔壁が開いた。この通路を抜けた最深部に旧指令室がある。',
+      4.5,
+    );
   }
 
   private handlePickupLog(logId: string): void {
@@ -5137,10 +5777,21 @@ export class HorrorEngine {
   private handlePickupBattery(id: string, obj: THREE.Object3D): void {
     obj.visible = false;
     this.audio.playPickup();
+    const wasDepleted = this.battery <= 0 || this.batteryOutTimer > 0;
     this.battery = Math.min(100, this.battery + 55);
+    this.batteryOutTimer = 0;
+    this.batteryOutFootstepAccum = 0;
+    this.lowBatteryWarned = this.battery <= 20;
+    this.criticalBatteryWarned = this.battery <= 10;
     const item = this.world.interactables.find((i) => i.id === id);
     if (item) item.enabled = false;
-    this.showSubtitle('予備バッテリーを装填した（電池残量回復）。', 3.0);
+    if (wasDepleted) {
+      this.flashlightOn = true;
+      this.audio.playFlashlightClick();
+      this.showSubtitle('間一髪で予備バッテリーを装填した！暗闇の気配が遠ざかる……', 3.4);
+    } else {
+      this.showSubtitle('予備バッテリーを装填した（電池残量回復）。', 3.0);
+    }
   }
 
   private handlePickupFinalTape(): void {
@@ -5170,21 +5821,26 @@ export class HorrorEngine {
     this.flashColor = 'red';
     this.flashStrength = 0.65;
 
-    // Spawn Active Hunting Entity (Saeki) behind player!
-    this.entity.group.position.set(
-      this.playerPos.x > 0 ? -4.2 : 4.2,
-      0,
-      -121,
-    );
+    // Spawn Active Hunting Entity (Saeki) clearly visible at the North entrance of Command Room
+    const spawnX = this.playerPos.x >= 0 ? -2.2 : 2.2;
+    const spawnZ = -179.0;
+    this.entity.group.position.set(spawnX, 0, spawnZ);
+    this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
     this.entityVisible = true;
     this.entity.group.visible = true;
-    this.entityMode = 'rush';
+    this.entityMode = 'jumpscare';
     this.entityChaseActive = true;
+    this.chaseIntroTimer = 1.05;
+    this.chaseIntroTargetX = spawnX;
+    this.chaseIntroTargetZ = spawnZ;
+    this.cameraFillLight.color.setHex(0xffd6d6);
+    this.cameraFillLight.intensity = 2.6;
+    this.cameraFillLight.distance = 16;
     this.scareCount += 1;
     this.sirenTimer = 0.2;
 
     this.showSubtitle(
-      '封鎖警報発令！背後に迫る佐伯を蒸気バルブで足止めし、迂回レバーを引いて非常リフトを呼べ！',
+      '封鎖警報発令！入口側に佐伯が出現——南のシャッターが開いた！蒸気バルブと迂回ダクトを使い非常リフトへ逃げろ！',
       6.5,
     );
   }
@@ -5240,11 +5896,49 @@ export class HorrorEngine {
     if (this.world.elevator.arrived) {
       this.world.elevator.closing = true;
       this.entityChaseActive = false;
+      this.heldKeys.clear();
+      this.virtualMoveX = 0;
+      this.virtualMoveY = 0;
+      this.mobileSprint = false;
+      this.currentInteractPrompt = null;
+
       this.elevatorCutsceneTimer = 0;
       this.elevatorScareFired = false;
+      this.elevatorDoorCloseStarted = false;
+      this.elevatorDoorSlammed = false;
+      this.elevatorDiveStartX = this.playerPos.x;
+      this.elevatorDiveStartZ = this.playerPos.z;
+      this.elevatorDiveStartYaw = this.yaw;
+      this.elevatorDiveYOffset = 0;
+
+      // Ensure Saeki is visibly charging down the red-lit corridor behind the player
+      const currentInCorridor =
+        this.entityVisible &&
+        this.entity.group.position.z < -210.0 &&
+        this.entity.group.position.z > -233.2 &&
+        Math.abs(this.entity.group.position.x) < 2.1;
+      this.elevatorChaseStartX = currentInCorridor
+        ? THREE.MathUtils.clamp(this.entity.group.position.x, -0.85, 0.85)
+        : 0;
+      this.elevatorChaseStartZ = currentInCorridor
+        ? THREE.MathUtils.clamp(this.entity.group.position.z, -225.5, -220.5)
+        : -223.0;
+
+      this.entity.group.position.set(
+        this.elevatorChaseStartX,
+        0,
+        this.elevatorChaseStartZ,
+      );
+      this.entity.group.lookAt(0, 0, -236.25);
+      this.entityVisible = true;
+      this.entity.group.visible = true;
+      this.entityMode = 'rush';
+      this.entityFootstepAccum = 0;
+
       const elev = this.world.interactables.find((i) => i.id === 'elevator_btn');
       if (elev) elev.enabled = false;
-      this.audio.playGateGrind();
+      this.audio.playFootstep(false, true, false);
+      this.showSubtitle('非常リフトへ飛び込んだ！', 1.8);
     }
   }
 
@@ -5269,10 +5963,24 @@ export class HorrorEngine {
         4.5,
       );
     }
-    if (!this.triggeredScares.has('story_bunker') && this.playerPos.z < -119.5) {
+    if (!this.triggeredScares.has('story_substation') && this.playerPos.z < -119.5) {
+      this.triggeredScares.add('story_substation');
+      this.showSubtitle(
+        '旧地下変電所に到達。西の試掘坑道と東の補助変電制御室を調べ、連絡坑道の隔壁を開けろ。',
+        5.0,
+      );
+    }
+    if (!this.triggeredScares.has('story_excavation') && this.playerPos.z < -147.5) {
+      this.triggeredScares.add('story_excavation');
+      this.showSubtitle(
+        '湿った試掘連絡坑道に入った……暗がりの奥から鉄を引きずるような音が近づいてくる。',
+        4.6,
+      );
+    }
+    if (!this.triggeredScares.has('story_bunker') && this.playerPos.z < -177.5) {
       this.triggeredScares.add('story_bunker');
       this.showSubtitle(
-        '旧指令室へ到達。手順書と中央の機密テープを回収し、美咲が最後に見た真相を暴け。',
+        '最深部「旧指令室」へ到達。手順書と中央の機密テープを回収し、美咲が最後に見た真相を暴け。',
         4.8,
       );
     }
@@ -5563,9 +6271,70 @@ export class HorrorEngine {
       }
     }
 
-    // Active Chase in Sector 4 (wall-sliding + duct routing + steam valve stun!)
+    // Sector 4 Scare A: West Borehole dead-end look-back shadow
+    if (
+      !this.triggeredScares.has('s4_borehole_peek') &&
+      this.playerPos.x < -12.4 &&
+      this.playerPos.z < -127.5 &&
+      this.playerPos.z > -133.5
+    ) {
+      this.triggeredScares.add('s4_borehole_peek');
+      this.entity.group.position.set(-7.4, 0, -130.5);
+      this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
+      this.entityVisible = true;
+      this.entity.group.visible = true;
+      this.entityMode = 'idle';
+      this.entityTimer = 99;
+    }
+
+    if (
+      this.triggeredScares.has('s4_borehole_peek') &&
+      !this.triggeredScares.has('s4_borehole_flash') &&
+      this.entityVisible &&
+      !this.entityChaseActive
+    ) {
+      const dist = this.playerPos.distanceTo(this.entity.group.position);
+      _vec3A.subVectors(this.entity.group.position, this.playerPos).normalize();
+      if (_forward.dot(_vec3A) > 0.68 || dist < 4.8) {
+        this.triggeredScares.add('s4_borehole_flash');
+        this.entityMode = 'rush';
+        this.entityTimer = 0.48;
+        this.vhsGlitch = 0.92;
+        this.cameraShake = 0.42;
+        this.flashColor = 'white';
+        this.flashStrength = 0.65;
+        this.audio.playJumpScare('medium');
+        this.scareCount += 1;
+        this.showSubtitle('試掘坑道の入口に佐伯が立っている！！', 3.0);
+      }
+    }
+
+    // Sector 4 Scare B: South Excavation Passage shadow rush
+    if (
+      !this.triggeredScares.has('s4_passage_shadow') &&
+      this.playerPos.z < -160.5 &&
+      this.playerPos.z > -172.0
+    ) {
+      this.triggeredScares.add('s4_passage_shadow');
+      this.entity.group.position.set(this.playerPos.x > 0 ? -1.3 : 1.3, 0, -173.0);
+      this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
+      this.entityVisible = true;
+      this.entity.group.visible = true;
+      this.entityMode = 'stalk';
+      this.entityTimer = 1.05;
+      this.vhsGlitch = 0.8;
+      this.cameraShake = 0.3;
+      this.audio.playGlitchBurst(0.35, 0.4);
+      this.scareCount += 1;
+      this.showSubtitle('連絡坑道の奥を巨大な影が横切った……！', 3.0);
+    }
+
+    // Active Chase in Sector 5 (holds briefly during 1s camera reveal, then pursues with duct routing!)
     if (this.entityChaseActive) {
-      if (this.entityStunTimer > 0) {
+      if (this.chaseIntroTimer > 0) {
+        this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
+        this.entityMode = 'jumpscare';
+      } else if (this.entityStunTimer > 0) {
         this.entityStunTimer -= dt;
         this.entityMode = 'window_bang';
         if (this.entityStunTimer <= 0) {
@@ -5578,21 +6347,21 @@ export class HorrorEngine {
         const ez = this.entity.group.position.z;
 
         // Steer through shutter4 doorway if player entered the escape corridor
-        if (ez > -141.7 && this.playerPos.z < -142.0) {
+        if (ez > -199.7 && this.playerPos.z < -200.0) {
           targetX = 0;
-          targetZ = -142.8;
+          targetZ = -200.8;
         } else if (
           this.world.escapeGate.collider.active &&
-          this.playerPos.z < -153.5 &&
-          ez > -154.0
+          this.playerPos.z < -213.0 &&
+          ez > -213.5
         ) {
           // If isolation gate is closed, pursue player through the West Bypass Duct!
           if (ex > -2.2) {
             targetX = -3.1;
-            targetZ = -146.4;
+            targetZ = -205.4;
           } else {
             targetX = -3.1;
-            targetZ = -156.4;
+            targetZ = -216.4;
           }
         }
 
@@ -5658,34 +6427,98 @@ export class HorrorEngine {
       );
     }
 
-    // Elevator Cutscene & Final Slit Scare
+    // Elevator Auto-Dive Cutscene: Dive in -> Turn Around -> Doors Close While Saeki Sprints Right Up To The Gap!
     if (this.world.elevator.closing) {
       this.elevatorCutsceneTimer += dt;
-      const t = Math.min(1, this.elevatorCutsceneTimer / 1.15);
-      // Slide doors from ±1.55 inward to ±0.56
-      this.world.elevator.leftDoor.position.x = THREE.MathUtils.lerp(-1.55, -0.56, t);
-      this.world.elevator.rightDoor.position.x = THREE.MathUtils.lerp(1.55, 0.56, t);
+      const t = this.elevatorCutsceneTimer;
 
-      if (t > 0.42 && !this.elevatorScareFired) {
-        this.elevatorScareFired = true;
-        // Entity slams right outside closing doors!
-        this.entity.group.position.set(0, 0, -164.1);
-        this.entity.group.rotation.y = Math.PI;
-        this.entityVisible = true;
-        this.entity.group.visible = true;
-        this.entityMode = 'jumpscare';
-        this.entityTimer = 0.7;
-        this.vhsGlitch = 1.25;
-        this.cameraShake = 0.75;
-        this.flashColor = 'red';
-        this.flashStrength = 0.9;
-        this.audio.playJumpScare('extreme');
-        this.scareCount += 1;
+      // 1) Auto-dive player smoothly into elevator cabin (0.00s -> 0.55s)
+      const diveT = Math.min(1, t / 0.55);
+      const diveEase = 1 - Math.pow(1 - diveT, 3);
+      this.playerPos.x = THREE.MathUtils.lerp(this.elevatorDiveStartX, 0, diveEase);
+      this.playerPos.z = THREE.MathUtils.lerp(this.elevatorDiveStartZ, -236.25, diveEase);
+      this.elevatorDiveYOffset =
+        t < 0.58 ? -Math.sin(diveT * Math.PI) * 0.16 : 0;
+
+      // 2) Turn camera inside cabin: initially align forward into cabin, then whip 180 deg back toward corridor (+Z)
+      const targetYaw = t < 0.45 ? 0 : Math.PI;
+      const targetPitch = t < 0.45 ? -0.04 : 0.05;
+      let dYaw = targetYaw - this.yaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const turnRate = Math.min(1, dt * (t < 0.45 ? 9.0 : 11.5));
+      this.yaw += dYaw * turnRate;
+      this.pitch = THREE.MathUtils.lerp(this.pitch, targetPitch, turnRate);
+
+      // 3) Doors stay open during dive, then grind shut (0.62s -> 2.10s) with dramatic final snap
+      if (t >= 0.62) {
+        if (!this.elevatorDoorCloseStarted) {
+          this.elevatorDoorCloseStarted = true;
+          this.audio.playGateGrind();
+          this.showSubtitle('扉が閉まり始めた——後ろから佐伯が全速力で突っ込んでくる！！', 2.4);
+        }
+        const closeNorm = THREE.MathUtils.clamp((t - 0.62) / 1.48, 0, 1);
+        const doorProgress =
+          closeNorm < 0.78
+            ? closeNorm * 0.85
+            : 0.663 + ((closeNorm - 0.78) / 0.22) * 0.337;
+        this.world.elevator.leftDoor.position.x = THREE.MathUtils.lerp(
+          -1.55,
+          -0.56,
+          doorProgress,
+        );
+        this.world.elevator.rightDoor.position.x = THREE.MathUtils.lerp(
+          1.55,
+          0.56,
+          doorProgress,
+        );
       }
 
-      if (this.elevatorCutsceneTimer >= 1.55) {
+      // 4) Saeki sprints down the corridor straight toward the closing gap, reaching inches outside right before slam!
+      if (t < 2.10) {
+        const rushProgress = THREE.MathUtils.clamp((t - 0.22) / 1.84, 0, 1);
+        const rushEase = Math.pow(rushProgress, 1.18);
+        const curX = THREE.MathUtils.lerp(this.elevatorChaseStartX, 0, rushEase);
+        const curZ = THREE.MathUtils.lerp(this.elevatorChaseStartZ, -234.22, rushEase);
+        this.entity.group.position.set(curX, 0, curZ);
+        this.entity.group.lookAt(0, 0, -236.25);
+
+        this.entityFootstepAccum += dt * 7.8;
+        if (this.entityFootstepAccum > 0.72) {
+          this.entityFootstepAccum = 0;
+          this.audio.playFootstep(false, true, true);
+        }
+
+        if (t >= 1.66 && !this.elevatorScareFired) {
+          this.elevatorScareFired = true;
+          this.entityMode = 'jumpscare';
+          this.vhsGlitch = 1.15;
+          this.cameraShake = 0.68;
+          this.flashColor = 'red';
+          this.flashStrength = 0.78;
+          this.audio.playJumpScare('extreme');
+          this.scareCount += 1;
+        }
+      } else if (!this.elevatorDoorSlammed) {
+        // 5) Doors slam completely shut inches before Saeki grabs the player!
+        this.elevatorDoorSlammed = true;
+        this.world.elevator.leftDoor.position.x = -0.56;
+        this.world.elevator.rightDoor.position.x = 0.56;
+        this.entity.group.position.set(0, 0, -234.15);
+        this.entity.group.lookAt(0, 0, -236.25);
+        this.entityMode = 'window_bang';
+        this.vhsGlitch = 0.75;
+        this.cameraShake = 0.55;
+        this.audio.playBreakerSwitch();
+        this.audio.playFootstep(false, true, true);
+        this.showSubtitle('間一髪で鉄扉が閉じた……！外で佐伯が扉を叩いている。', 2.0);
+      }
+
+      if (this.elevatorCutsceneTimer >= 2.85) {
         this.world.elevator.closing = false;
-        this.phase = 'ending';
+        this.elevatorDiveYOffset = 0;
+        this.applyBrightness();
+        this.phase = 'ending_story';
         if (document.pointerLockElement) {
           document.exitPointerLock();
         }
@@ -5832,7 +6665,8 @@ export class HorrorEngine {
     if (this.playerPos.z > -32) return 1;
     if (this.playerPos.z > -76) return 2;
     if (this.playerPos.z > -118) return 3;
-    return 4;
+    if (this.playerPos.z > -176) return 4;
+    return 5;
   }
 
   private getObjectiveText(): string {
@@ -5861,12 +6695,20 @@ export class HorrorEngine {
         : '車両または保守通路を抜けて旧駅務室で鍵を探す';
     }
     if (s === 3) {
-      return '浸水トンネルを抜け最深部「旧指令室」へ進む';
+      return '浸水トンネルを抜け「旧地下変電所」へ進む';
+    }
+    if (s === 4) {
+      if (!this.substationBreakerPulled) {
+        return '東の補助変電制御室でブレーカーを投入する（西の試掘坑道も探索可）';
+      }
+      return !this.world.door4.open
+        ? '南側の試掘連絡坑道隔壁を開放する'
+        : '試掘連絡坑道を抜け最深部「旧指令室」へ進む';
     }
     if (!this.finalTapeCollected) {
       return '指令室中央の機密記録テープを回収する';
     }
-    if (!this.world.escapeSwitch.pulled && this.playerPos.z > -153.5) {
+    if (!this.world.escapeSwitch.pulled && this.playerPos.z > -213.0) {
       return '迂回レバーか保守ダクトで隔離区画を抜けろ（蒸気で足止め可）';
     }
     if (this.world.elevator.waiting) {
@@ -5887,7 +6729,9 @@ export class HorrorEngine {
       case 3:
         return 'SECTOR 03 // 浸水地下トンネル';
       case 4:
-        return 'SECTOR 04 // 最深部・旧指令室';
+        return 'SECTOR 04 // 旧地下変電所・試掘坑道';
+      case 5:
+        return 'SECTOR 05 // 最深部・旧指令室';
     }
   }
 
@@ -5945,6 +6789,9 @@ export class HorrorEngine {
     }
     if (this.world.door3.open && this.world.door3.doorPanel.position.y < 4.5) {
       this.world.door3.doorPanel.position.y += dt * 3.0;
+    }
+    if (this.world.door4.open && this.world.door4.doorPanel.position.y < 4.5) {
+      this.world.door4.doorPanel.position.y += dt * 3.0;
     }
     if (this.world.shutter4.open && this.world.shutter4.doorPanel.position.y < 4.5) {
       this.world.shutter4.doorPanel.position.y += dt * 3.8;
@@ -6025,8 +6872,8 @@ export class HorrorEngine {
     this.cameraShake = THREE.MathUtils.damp(this.cameraShake, 0, 7.0, dt);
     this.flashStrength = THREE.MathUtils.damp(this.flashStrength, 0, 8.0, dt);
 
-    // Title screen atmospheric live pan
-    if (this.phase === 'title') {
+    // Title & intro story screen atmospheric live pan
+    if (this.phase === 'title' || this.phase === 'intro_story') {
       this.camera.position.set(
         Math.sin(this.elapsed * 0.25) * 0.7,
         1.75 + Math.sin(this.elapsed * 0.4) * 0.08,
@@ -6043,7 +6890,11 @@ export class HorrorEngine {
       return;
     }
 
-    if (this.phase === 'paused' || this.phase === 'ending') {
+    if (
+      this.phase === 'paused' ||
+      this.phase === 'ending_story' ||
+      this.phase === 'ending'
+    ) {
       this.audio.setTension(0, false);
       this.updateVhsUniforms(0.03);
       return;
@@ -6097,73 +6948,104 @@ export class HorrorEngine {
       }
     }
 
-    // Optional keyboard look fallback (ArrowLeft / ArrowRight)
-    if (this.heldKeys.has('ArrowLeft')) this.yaw += 1.95 * dt;
-    if (this.heldKeys.has('ArrowRight')) this.yaw -= 1.95 * dt;
+    // ~1 second automatic camera lock onto Saeki at chase start so player knows enemy position
+    let moving = false;
+    let wantsSprint = false;
+    if (this.world.elevator.closing) {
+      this.headBobPhase = THREE.MathUtils.damp(this.headBobPhase, 0, 8, dt);
+    } else if (this.chaseIntroTimer > 0) {
+      this.chaseIntroTimer = Math.max(0, this.chaseIntroTimer - dt);
+      const dx = this.chaseIntroTargetX - this.playerPos.x;
+      const dz = this.chaseIntroTargetZ - this.playerPos.z;
+      const horizDist = Math.max(0.01, Math.hypot(dx, dz));
+      const targetYaw = Math.atan2(-dx, -dz);
+      const targetPitch = THREE.MathUtils.clamp(
+        Math.atan2(1.55 - this.playerPos.y, horizDist),
+        -0.45,
+        0.45,
+      );
+      let dYaw = targetYaw - this.yaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const turnRate = Math.min(1, dt * 14.0);
+      this.yaw += dYaw * turnRate;
+      this.pitch = THREE.MathUtils.lerp(this.pitch, targetPitch, turnRate);
+      this.headBobPhase = THREE.MathUtils.damp(this.headBobPhase, 0, 8, dt);
 
-    // Movement input (Keyboard + Virtual Analog Stick)
-    let moveF = this.virtualMoveY;
-    let moveR = this.virtualMoveX;
-    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) moveF += 1;
-    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) moveF -= 1;
-    if (this.heldKeys.has('KeyD')) moveR += 1;
-    if (this.heldKeys.has('KeyA')) moveR -= 1;
-
-    const moveMag = Math.hypot(moveF, moveR);
-    const moving = moveMag > 0.08;
-    const analogScale = Math.min(1, moveMag);
-    if (moveMag > 1) {
-      moveF /= moveMag;
-      moveR /= moveMag;
-    }
-
-    const wantsSprint =
-      (this.heldKeys.has('ShiftLeft') ||
-        this.heldKeys.has('ShiftRight') ||
-        this.mobileSprint) &&
-      moving &&
-      this.stamina > 3;
-
-    if (wantsSprint) {
-      this.stamina = Math.max(0, this.stamina - dt * 24);
-      if (this.stamina <= 0.5 && this.mobileSprint) {
-        this.mobileSprint = false;
+      if (this.chaseIntroTimer <= 0) {
+        this.entityMode = 'rush';
+        this.applyBrightness();
       }
     } else {
-      this.stamina = Math.min(100, this.stamina + dt * 16);
-    }
+      // Optional keyboard look fallback (ArrowLeft / ArrowRight)
+      if (this.heldKeys.has('ArrowLeft')) this.yaw += 1.95 * dt;
+      if (this.heldKeys.has('ArrowRight')) this.yaw -= 1.95 * dt;
 
-    const speed = (wantsSprint ? SPRINT_SPEED : WALK_SPEED) * analogScale;
+      // Movement input (Keyboard + Virtual Analog Stick)
+      let moveF = this.virtualMoveY;
+      let moveR = this.virtualMoveX;
+      if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) moveF += 1;
+      if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) moveF -= 1;
+      if (this.heldKeys.has('KeyD')) moveR += 1;
+      if (this.heldKeys.has('KeyA')) moveR -= 1;
 
-    if (moving) {
-      _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
-      _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
-      _vec3B
-        .set(0, 0, 0)
-        .addScaledVector(_forward, moveF)
-        .addScaledVector(_right, moveR)
-        .normalize()
-        .multiplyScalar(speed * dt);
-
-      this.moveWithCollision(_vec3B.x, _vec3B.z);
-
-      // Head bob + Footsteps
-      this.headBobPhase += dt * (wantsSprint ? 13.5 : 8.5);
-      this.footstepAccum += dt * speed;
-      if (this.footstepAccum > (wantsSprint ? 1.45 : 1.15)) {
-        this.footstepAccum = 0;
-        const flooded = this.getCurrentSector() === 3;
-        this.audio.playFootstep(flooded, wantsSprint, false);
+      const moveMag = Math.hypot(moveF, moveR);
+      moving = moveMag > 0.08;
+      const analogScale = Math.min(1, moveMag);
+      if (moveMag > 1) {
+        moveF /= moveMag;
+        moveR /= moveMag;
       }
-    } else {
-      this.headBobPhase = THREE.MathUtils.damp(this.headBobPhase, 0, 6, dt);
+
+      wantsSprint =
+        (this.heldKeys.has('ShiftLeft') ||
+          this.heldKeys.has('ShiftRight') ||
+          this.mobileSprint) &&
+        moving &&
+        this.stamina > 3;
+
+      if (wantsSprint) {
+        this.stamina = Math.max(0, this.stamina - dt * 24);
+        if (this.stamina <= 0.5 && this.mobileSprint) {
+          this.mobileSprint = false;
+        }
+      } else {
+        this.stamina = Math.min(100, this.stamina + dt * 16);
+      }
+
+      const speed = (wantsSprint ? SPRINT_SPEED : WALK_SPEED) * analogScale;
+
+      if (moving) {
+        _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
+        _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
+        _vec3B
+          .set(0, 0, 0)
+          .addScaledVector(_forward, moveF)
+          .addScaledVector(_right, moveR)
+          .normalize()
+          .multiplyScalar(speed * dt);
+
+        this.moveWithCollision(_vec3B.x, _vec3B.z);
+
+        // Head bob + Footsteps
+        this.headBobPhase += dt * (wantsSprint ? 13.5 : 8.5);
+        this.footstepAccum += dt * speed;
+        if (this.footstepAccum > (wantsSprint ? 1.45 : 1.15)) {
+          this.footstepAccum = 0;
+          const flooded = this.getCurrentSector() === 3;
+          this.audio.playFootstep(flooded, wantsSprint, false);
+        }
+      } else {
+        this.headBobPhase = THREE.MathUtils.damp(this.headBobPhase, 0, 6, dt);
+      }
     }
 
-    // Check auto-enter elevator cabin trigger once arrived
+    // Check auto-dive into elevator cabin as soon as player approaches the arrived lift
     if (
       this.finalTapeCollected &&
       this.world.elevator.arrived &&
-      this.playerPos.z < -165.7 &&
+      this.playerPos.z < -234.15 &&
+      Math.abs(this.playerPos.x) < 1.35 &&
       !this.world.elevator.closing
     ) {
       this.handleTriggerElevator();
@@ -6175,7 +7057,7 @@ export class HorrorEngine {
       animateEntity(this.entity, this.elapsed, this.entityMode);
     }
 
-    // Flashlight battery & proximity flicker
+    // Flashlight battery, depletion blackout & proximity flicker
     let proximityTension = this.finalTapeCollected ? 0.55 : 0.08;
     if (this.entityVisible) {
       const d = this.playerPos.distanceTo(this.entity.group.position);
@@ -6184,24 +7066,107 @@ export class HorrorEngine {
         THREE.MathUtils.clamp(1 - d / 14, 0, 1),
       );
     }
-    this.audio.setTension(proximityTension, true);
 
-    if (this.flashlightOn) {
-      this.battery = Math.max(0, this.battery - dt * 0.35);
-      if (this.battery <= 0) {
-        // Emergency dim beam so player is never permanently soft-locked
-        this.flashlight.intensity = 4.5;
-      } else {
+    const inProtectedScript =
+      this.chaseIntroTimer > 0 ||
+      this.world.elevator.closing ||
+      this.safeRoomPhase === 'banging_door' ||
+      this.safeRoomPhase === 'stalking_glass' ||
+      this.safeRoomPhase === 'walking_away';
+
+    if (this.world.elevator.closing) {
+      this.flashlight.intensity = 44.0;
+      this.cameraFillLight.color.setHex(0xffd6d6);
+      this.cameraFillLight.intensity = 1.6;
+      this.cameraFillLight.distance = 14.0;
+    } else if (this.chaseIntroTimer > 0) {
+      this.flashlight.intensity = 44.0;
+    } else if (this.flashlightOn && this.battery > 0) {
+      if (!inProtectedScript) {
+        this.battery = Math.max(0, this.battery - dt * 1.85);
+      }
+      if (this.battery <= 20 && this.battery > 0 && !this.lowBatteryWarned) {
+        this.lowBatteryWarned = true;
+        this.audio.playGlitchBurst(0.18, 0.25);
+        this.showSubtitle(
+          '懐中電灯の電池が少ない（20%以下）。不要時はライトを消し、予備電池を探せ！',
+          3.4,
+        );
+      }
+      if (this.battery <= 10 && this.battery > 0 && !this.criticalBatteryWarned) {
+        this.criticalBatteryWarned = true;
+        this.audio.playBulbPop();
+        this.showSubtitle(
+          '電池残量危険（10%以下）！0%になると暗闇の奥から奴に襲われる……！',
+          3.4,
+        );
+      }
+
+      if (this.battery > 0) {
+        const lowDip =
+          this.battery < 18 &&
+          Math.sin(this.elapsed * 23) * Math.sin(this.elapsed * 41) > 0.62
+            ? 0.32
+            : 1.0;
         const scareFlicker =
           proximityTension > 0.45 && Math.sin(this.elapsed * 37) > 0.76
             ? 0.28
             : 1.0;
-        this.flashlight.intensity = 24.5 * scareFlicker;
+        this.flashlight.intensity = 42.0 * scareFlicker * lowDip;
+      } else {
+        this.flashlightOn = false;
+        this.flashlight.intensity = 0;
       }
     } else {
+      // No passive recharge when flashlight is OFF: players must conserve & collect batteries
       this.flashlight.intensity = 0;
-      this.battery = Math.min(100, this.battery + dt * 1.1);
+      if (this.battery <= 0 && this.flashlightOn) {
+        this.flashlightOn = false;
+      }
     }
+
+    // When battery hits 0%, trigger dramatic blackout warning -> Saeki lethal ambush after a few seconds
+    if (this.battery <= 0 && !inProtectedScript) {
+      if (this.batteryOutTimer <= 0) {
+        this.batteryOutTimer = this.batteryOutDuration;
+        this.batteryOutFootstepAccum = 0;
+        this.audio.playBulbPop();
+        this.audio.playFlashlightClick();
+        this.vhsGlitch = 0.95;
+        this.cameraShake = 0.35;
+        this.flashColor = 'red';
+        this.flashStrength = 0.55;
+        this.showSubtitle(
+          'バッテリー残量0%——完全な暗闇の中、背後から佐伯の重い足音が急速に迫ってくる！！',
+          3.6,
+        );
+        this.pushHud(true);
+      } else {
+        this.batteryOutTimer = Math.max(0, this.batteryOutTimer - dt);
+        const urgency = THREE.MathUtils.clamp(
+          1 - this.batteryOutTimer / this.batteryOutDuration,
+          0,
+          1,
+        );
+        proximityTension = Math.max(proximityTension, 0.65 + urgency * 0.35);
+        this.vhsGlitch = Math.max(this.vhsGlitch, 0.35 + urgency * 0.6);
+        this.cameraShake = Math.max(this.cameraShake, urgency * 0.28);
+        this.batteryOutFootstepAccum += dt * (1.2 + urgency * 2.3);
+        if (this.batteryOutFootstepAccum >= 0.72) {
+          this.batteryOutFootstepAccum = 0;
+          this.audio.playFootstep(this.getCurrentSector() === 3, true, true);
+        }
+        if (this.batteryOutTimer <= 0) {
+          this.audio.setTension(1, true);
+          this.triggerFatalJumpscare(
+            '懐中電灯のバッテリーが0%になり、完全な暗闇の中で佐伯に襲撃された。',
+          );
+          return;
+        }
+      }
+    }
+
+    this.audio.setTension(proximityTension, true);
 
     // Camera transform with head-bob + scare shake
     const bobY = moving ? Math.sin(this.headBobPhase) * (wantsSprint ? 0.065 : 0.036) : Math.sin(this.elapsed * 1.4) * 0.008;
@@ -6210,7 +7175,7 @@ export class HorrorEngine {
 
     this.camera.position.set(
       this.playerPos.x + shakeX,
-      this.playerPos.y + bobY + shakeY,
+      this.playerPos.y + bobY + shakeY + this.elevatorDiveYOffset,
       this.playerPos.z,
     );
     _euler.set(
@@ -6251,6 +7216,7 @@ export class HorrorEngine {
     this.vhsPass.uniforms.uGlitchIntensity.value = glitchLevel;
     this.vhsPass.uniforms.uScareFlash.value = this.flashStrength;
     this.vhsPass.uniforms.uRedTint.value = this.finalTapeCollected ? 0.35 : 0.0;
+    this.vhsPass.uniforms.uBrightness.value = this.brightness / 100;
   }
 
   private pushHud(force: boolean): void {
@@ -6267,6 +7233,11 @@ export class HorrorEngine {
       objective: this.getObjectiveText(),
       timecodeSeconds: this.timecodeSeconds,
       battery: Math.round(this.battery),
+      batteryCriticalWarning: this.battery <= 0 && this.batteryOutTimer > 0,
+      batteryOutSecondsLeft:
+        this.battery <= 0 && this.batteryOutTimer > 0
+          ? Number(this.batteryOutTimer.toFixed(1))
+          : 0,
       stamina: Math.round(this.stamina),
       flashlightOn: this.flashlightOn,
       muted: this.audio.isMuted(),
@@ -6281,7 +7252,9 @@ export class HorrorEngine {
       hasMainFuse: this.hasMainFuse,
       hasMasterKey: this.hasMasterKey,
       breakerPulled: this.breakerPulled,
+      substationBreakerPulled: this.substationBreakerPulled,
       finalTapeCollected: this.finalTapeCollected,
+      brightness: this.brightness,
       contextLost: this.contextLost,
       touchMode: this.touchMode,
       mobileSprint: this.mobileSprint,
@@ -6520,14 +7493,18 @@ export function MobileControls({ engineRef, hud }: MobileControlsProps) {
               runActionClick(() => engineRef.current?.toggleFlashlight())
             }
             className={`flex min-h-[54px] min-w-[54px] flex-col items-center justify-center gap-0.5 rounded-xl border px-2.5 py-2 text-[11px] font-medium transition-colors active:scale-95 ${
-              hud.flashlightOn
-                ? 'border-amber-300/60 bg-amber-500/20 text-amber-200'
-                : 'border-white/20 bg-[#08090b]/75 text-zinc-400'
+              hud.battery <= 0
+                ? 'border-red-500/70 bg-red-950/60 text-red-300'
+                : hud.flashlightOn
+                  ? 'border-amber-300/60 bg-amber-500/20 text-amber-200'
+                  : 'border-white/20 bg-[#08090b]/75 text-zinc-400'
             }`}
             aria-label="懐中電灯の切り替え"
           >
             <Flashlight size={18} />
-            <span className="whitespace-nowrap">ライト</span>
+            <span className="whitespace-nowrap">
+              {hud.battery <= 0 ? '電池切れ' : 'ライト'}
+            </span>
           </button>
 
           <button
@@ -6592,6 +7569,8 @@ const INITIAL_HUD: HudSnapshot = {
   objective: '左手の作業員ロッカー室で主電源ヒューズを探す',
   timecodeSeconds: 0,
   battery: 100,
+  batteryCriticalWarning: false,
+  batteryOutSecondsLeft: 0,
   stamina: 100,
   flashlightOn: true,
   muted: false,
@@ -6606,13 +7585,244 @@ const INITIAL_HUD: HudSnapshot = {
   hasMainFuse: false,
   hasMasterKey: false,
   breakerPulled: false,
+  substationBreakerPulled: false,
   finalTapeCollected: false,
+  brightness: 0,
   contextLost: false,
   touchMode:
     typeof window !== 'undefined' &&
     Boolean(window.matchMedia?.('(pointer: coarse)').matches),
   mobileSprint: false,
 };
+
+function StoryMotifSvg({ motif, accent }: { motif: StoryCard['motif']; accent: StoryCard['accent'] }) {
+  const stroke =
+    accent === 'red'
+      ? '#f87171'
+      : accent === 'emerald'
+        ? '#34d399'
+        : accent === 'amber'
+          ? '#fbbf24'
+          : '#a1a1aa';
+
+  return (
+    <svg
+      viewBox="0 0 480 150"
+      className="h-32 w-full sm:h-40"
+      aria-hidden="true"
+    >
+      <rect x="1" y="1" width="478" height="148" fill="#07080a" stroke="rgba(255,255,255,0.08)" />
+      {motif === 'voicemail' && (
+        <g stroke={stroke} fill="none" strokeWidth="1.5">
+          <rect x="74" y="34" width="132" height="82" strokeOpacity="0.7" />
+          <circle cx="114" cy="74" r="14" strokeOpacity="0.85" />
+          <circle cx="166" cy="74" r="14" strokeOpacity="0.85" />
+          <path d="M234 75 H254 L264 48 L274 102 L286 38 L298 112 L310 56 L322 92 L334 65 L346 86 L360 75 H408" />
+        </g>
+      )}
+      {motif === 'gate' && (
+        <g stroke={stroke} fill="none" strokeWidth="1.5">
+          <path d="M120 132 V40 C120 20 360 20 360 40 V132" strokeOpacity="0.55" />
+          <line x1="156" y1="30" x2="156" y2="132" strokeOpacity="0.8" />
+          <line x1="198" y1="26" x2="198" y2="132" strokeOpacity="0.8" />
+          <line x1="240" y1="25" x2="240" y2="132" strokeOpacity="0.8" />
+          <line x1="282" y1="26" x2="282" y2="132" strokeOpacity="0.8" />
+          <line x1="324" y1="30" x2="324" y2="132" strokeOpacity="0.8" />
+          <line x1="120" y1="86" x2="360" y2="86" strokeOpacity="0.6" />
+          <circle cx="240" cy="48" r="7" fill={stroke} fillOpacity="0.35" />
+        </g>
+      )}
+      {motif === 'flashlight' && (
+        <g stroke={stroke} fill="none" strokeWidth="1.5">
+          <rect x="72" y="64" width="66" height="22" rx="2" strokeOpacity="0.85" />
+          <polygon points="138,62 152,54 152,96 138,88" strokeOpacity="0.85" />
+          <polygon points="154,54 418,18 418,132 154,96" fill={stroke} fillOpacity="0.1" strokeOpacity="0.35" />
+          <rect x="82" y="70" width="14" height="10" fill={stroke} fillOpacity="0.65" />
+          <rect x="100" y="70" width="14" height="10" fill={stroke} fillOpacity="0.35" />
+          <rect x="118" y="70" width="12" height="10" strokeOpacity="0.4" />
+        </g>
+      )}
+      {motif === 'surface_seal' && (
+        <g stroke={stroke} fill="none" strokeWidth="1.5">
+          <rect x="148" y="24" width="184" height="104" strokeOpacity="0.7" />
+          <line x1="240" y1="24" x2="240" y2="128" strokeOpacity="0.85" />
+          <line x1="148" y1="76" x2="332" y2="76" strokeOpacity="0.35" />
+          <circle cx="222" cy="76" r="4" fill={stroke} />
+          <circle cx="258" cy="76" r="4" fill={stroke} />
+        </g>
+      )}
+      {motif === 'shadow_cam' && (
+        <g stroke={stroke} fill="none" strokeWidth="1.5">
+          <path d="M64 36 V22 H92 M416 36 V22 H388 M64 114 V128 H92 M416 114 V128 H388" strokeOpacity="0.7" />
+          <ellipse cx="240" cy="48" rx="16" ry="20" strokeOpacity="0.85" />
+          <path d="M208 134 L218 76 L262 76 L272 134" strokeOpacity="0.8" />
+          <circle cx="234" cy="46" r="2.2" fill={stroke} />
+          <circle cx="246" cy="46" r="2.2" fill={stroke} />
+        </g>
+      )}
+      {motif === 'truth_file' && (
+        <g stroke={stroke} fill="none" strokeWidth="1.5">
+          <rect x="128" y="24" width="148" height="102" strokeOpacity="0.55" />
+          <rect x="164" y="34" width="188" height="100" fill="#090b0e" strokeOpacity="0.85" />
+          <line x1="184" y1="58" x2="328" y2="58" strokeOpacity="0.75" />
+          <line x1="184" y1="76" x2="310" y2="76" strokeOpacity="0.55" />
+          <line x1="184" y1="94" x2="292" y2="94" strokeOpacity="0.55" />
+          <rect x="276" y="102" width="54" height="18" strokeOpacity="0.85" />
+        </g>
+      )}
+      {motif === 'beacon_dawn' && (
+        <g stroke={stroke} fill="none" strokeWidth="1.5">
+          <line x1="56" y1="120" x2="424" y2="120" strokeOpacity="0.55" />
+          <path d="M168 120 A72 72 0 0 1 312 120" fill={stroke} fillOpacity="0.14" strokeOpacity="0.8" />
+          <line x1="240" y1="22" x2="240" y2="38" />
+          <line x1="168" y1="48" x2="180" y2="60" />
+          <line x1="312" y1="48" x2="300" y2="60" />
+          <path d="M214 96 A34 34 0 0 1 266 96" strokeOpacity="0.75" />
+        </g>
+      )}
+    </svg>
+  );
+}
+
+interface StorySequenceOverlayProps {
+  cards: StoryCard[];
+  finalLabel: string;
+  onStepSound: () => void;
+  onComplete: () => void;
+}
+
+function StorySequenceOverlay({
+  cards,
+  finalLabel,
+  onStepSound,
+  onComplete,
+}: StorySequenceOverlayProps) {
+  const [index, setIndex] = useState(0);
+  const mountedAtRef = useRef<number>(performance.now());
+  const card = cards[index] ?? cards[0];
+  const isLast = index >= cards.length - 1;
+
+  const handleNext = () => {
+    if (isLast) {
+      onComplete();
+    } else {
+      onStepSound();
+      setIndex((prev) => Math.min(cards.length - 1, prev + 1));
+    }
+  };
+
+  const handleBack = () => {
+    if (index <= 0) return;
+    onStepSound();
+    setIndex((prev) => Math.max(0, prev - 1));
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (performance.now() - mountedAtRef.current < 260) return;
+      if (e.code === 'Enter' || e.code === 'Space' || e.code === 'ArrowRight') {
+        e.preventDefault();
+        if (index >= cards.length - 1) {
+          onComplete();
+        } else {
+          onStepSound();
+          setIndex((prev) => Math.min(cards.length - 1, prev + 1));
+        }
+      } else if (e.code === 'ArrowLeft' && index > 0) {
+        e.preventDefault();
+        onStepSound();
+        setIndex((prev) => Math.max(0, prev - 1));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [index, cards.length, onComplete, onStepSound]);
+
+  const accentText =
+    card.accent === 'red'
+      ? 'text-red-400'
+      : card.accent === 'emerald'
+        ? 'text-emerald-400'
+        : card.accent === 'amber'
+          ? 'text-amber-300'
+          : 'text-zinc-300';
+
+  return (
+    <div className="absolute inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#040507]/94 p-4 sm:p-8">
+      <div className="my-auto w-full max-w-2xl border border-white/15 bg-[#0b0d10] p-5 sm:p-8 space-y-5">
+        <div className="flex items-center justify-between gap-4 border-b border-white/10 pb-3">
+          <span className={`font-vhs-mono text-xs tracking-wider ${accentText}`}>
+            {card.kicker}
+          </span>
+          <button
+            type="button"
+            onClick={onComplete}
+            className="flex min-h-[44px] items-center gap-1.5 border border-white/15 px-3 py-1.5 font-vhs-mono text-xs text-zinc-400 transition-colors hover:border-white/35 hover:text-white cursor-pointer sm:min-h-[36px]"
+          >
+            <SkipForward size={14} />
+            <span className="whitespace-nowrap">スキップ</span>
+          </button>
+        </div>
+
+        <StoryMotifSvg motif={card.motif} accent={card.accent} />
+
+        <div className="space-y-2.5 min-h-[112px]">
+          <h2 className="font-horror-display text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl [text-wrap:balance]">
+            {card.title}
+          </h2>
+          <p className="text-sm leading-relaxed text-zinc-300 sm:text-base">
+            {card.body}
+          </p>
+        </div>
+
+        {/* Clean segmented card progress indicator */}
+        <div className="grid grid-cols-3 gap-2 pt-1" aria-hidden="true">
+          {cards.map((c, idx) => (
+            <div
+              key={c.kicker}
+              className={`h-1 transition-colors duration-150 ${
+                idx <= index
+                  ? card.accent === 'red'
+                    ? 'bg-red-500'
+                    : card.accent === 'emerald'
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400'
+                  : 'bg-white/10'
+              }`}
+            />
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 pt-1">
+          <button
+            type="button"
+            onClick={handleBack}
+            disabled={index === 0}
+            className={`flex min-h-[44px] items-center gap-1.5 border px-4 py-2 text-sm transition-colors ${
+              index === 0
+                ? 'border-white/5 text-zinc-600 cursor-not-allowed'
+                : 'border-white/15 text-zinc-300 hover:border-white/35 hover:text-white cursor-pointer'
+            }`}
+          >
+            <ChevronLeft size={16} />
+            <span className="whitespace-nowrap">戻る</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleNext}
+            className="flex min-h-[44px] items-center gap-2 border border-red-500/70 bg-red-700/90 px-6 py-2 text-sm font-bold text-white transition-colors hover:bg-red-600 cursor-pointer"
+          >
+            <span className="whitespace-nowrap">
+              {isLast ? finalLabel : '次へ'}
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -6701,7 +7911,8 @@ export default function App() {
         setHud(snapshot);
       });
       engineRef.current = engine;
-    } catch {
+    } catch (err) {
+      console.error('Failed to initialize HorrorEngine:', err);
       setHud((prev) => ({ ...prev, contextLost: true }));
     }
 
@@ -6841,6 +8052,39 @@ export default function App() {
                 ※強いびっくり演出・大音量ホラー音響を含みます
               </span>
             </div>
+
+            <div className="w-full max-w-sm border border-white/15 bg-[#0a0b0d]/85 px-3.5 py-2.5">
+              <div className="flex items-center justify-between text-xs text-zinc-300">
+                <span className="flex items-center gap-1.5 font-vhs-mono">
+                  <Sun size={14} className="text-amber-300" />
+                  <span>画面の明るさ</span>
+                </span>
+                <div className="flex items-center gap-2 font-vhs-mono text-[11px]">
+                  <span className="text-amber-200 tabular-nums">
+                    {hud.brightness > 0 ? `+${hud.brightness}%` : `${hud.brightness}%`}
+                  </span>
+                  {hud.brightness !== 0 && (
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.setBrightness(0)}
+                      className="border border-white/15 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-white/40 hover:text-white cursor-pointer"
+                    >
+                      標準
+                    </button>
+                  )}
+                </div>
+              </div>
+              <input
+                type="range"
+                min={-30}
+                max={45}
+                step={5}
+                value={hud.brightness}
+                onChange={(e) => engineRef.current?.setBrightness(Number(e.target.value))}
+                aria-label="画面の明るさ調整"
+                className="mt-2 h-1.5 w-full cursor-pointer accent-amber-400"
+              />
+            </div>
           </div>
 
           {/* Single Flat Control-Hint Line */}
@@ -6853,10 +8097,32 @@ export default function App() {
       )}
 
       {/* =================================================================== */}
+      {/* INTRO STORY CARDS                                                   */}
+      {/* =================================================================== */}
+      {hud.phase === 'intro_story' && (
+        <StorySequenceOverlay
+          key="intro_story"
+          cards={INTRO_STORY_CARDS}
+          finalLabel="探索を開始する"
+          onStepSound={() => engineRef.current?.playStoryStepSound()}
+          onComplete={() => engineRef.current?.finishIntroStory()}
+        />
+      )}
+
+      {/* =================================================================== */}
       {/* ACTIVE VHS CAMCORDER HUD (>= 85% Unobstructed Viewport)             */}
       {/* =================================================================== */}
       {hud.phase === 'playing' && (
         <>
+          {hud.batteryCriticalWarning && (
+            <div
+              className="pointer-events-none absolute inset-0 z-10 border-[6px] border-red-600/75"
+              style={{
+                boxShadow: 'inset 0 0 90px rgba(153, 27, 27, 0.7)',
+              }}
+            />
+          )}
+
           {hud.touchMode && !hud.deathReason && (
             <MobileControls engineRef={engineRef} hud={hud} />
           )}
@@ -6890,19 +8156,65 @@ export default function App() {
               {/* Top-Right: Battery, Logs & Controls */}
               <div className="flex shrink-0 flex-col items-end gap-1.5 sm:gap-2">
                 <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
-                  <div className="flex items-center gap-1.5 border border-white/15 bg-[#090a0c]/85 px-2 py-1 font-vhs-mono text-[11px] text-zinc-200 sm:gap-2 sm:px-2.5 sm:py-1.5 sm:text-xs">
-                    <span className={hud.flashlightOn ? 'text-amber-300' : 'text-zinc-500'}>
+                  <div
+                    className={`relative flex items-center gap-1.5 border px-2 py-1 font-vhs-mono text-[11px] text-zinc-200 sm:gap-2 sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                      hud.battery < 10
+                        ? 'border-red-500 bg-[#1a0505]/95'
+                        : 'border-white/15 bg-[#090a0c]/85'
+                    }`}
+                    role={hud.battery < 10 ? 'status' : undefined}
+                    aria-label={
+                      hud.battery < 10
+                        ? `懐中電灯バッテリー残量危険 ${hud.battery}%`
+                        : undefined
+                    }
+                  >
+                    {hud.battery < 10 && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -inset-[3px] border-2 border-red-500 battery-alert-blink"
+                      />
+                    )}
+                    {hud.battery < 10 && (
+                      <AlertTriangle
+                        size={13}
+                        className="shrink-0 text-red-400 battery-alert-blink"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      className={
+                        hud.battery <= 0
+                          ? 'text-red-400 font-bold'
+                          : hud.flashlightOn
+                            ? 'text-amber-300'
+                            : 'text-zinc-500'
+                      }
+                    >
                       <span className="hidden sm:inline">LIGHT </span>
-                      {hud.flashlightOn ? 'ON' : 'OFF'}
+                      {hud.battery <= 0 ? 'OUT' : hud.flashlightOn ? 'ON' : 'OFF'}
                     </span>
                     <span className="text-zinc-600">|</span>
-                    <span className={hud.battery < 25 ? 'text-red-400' : 'text-emerald-300'}>
+                    <span
+                      className={`tabular-nums ${
+                        hud.battery <= 20
+                          ? 'text-red-400 font-bold'
+                          : hud.battery <= 45
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                      }`}
+                    >
                       {hud.battery}%
                     </span>
+                    {hud.battery < 10 && (
+                      <span className="text-[10px] font-bold tracking-wider text-red-400">
+                        危険
+                      </span>
+                    )}
                   </div>
 
                   <div className="border border-white/15 bg-[#090a0c]/85 px-2 py-1 font-vhs-mono text-[11px] text-zinc-300 sm:px-2.5 sm:py-1.5 sm:text-xs">
-                    {hud.collectedLogs.length}/8
+                    {hud.collectedLogs.length}/12
                   </div>
 
                   <button
@@ -6953,9 +8265,17 @@ export default function App() {
               </div>
             </div>
 
-            {/* Center Crosshair & Interact Prompt (hidden during death jumpscare) */}
+            {/* Center Crosshair, Battery-0% Alert & Interact Prompt (hidden during death jumpscare) */}
             {!hud.deathReason ? (
               <div className="flex flex-col items-center justify-center gap-3">
+                {hud.batteryCriticalWarning && (
+                  <div className="flex items-center gap-2 border border-red-500/80 bg-[#1a0505]/95 px-4 py-2 font-vhs-mono text-xs font-bold text-red-200 tabular-nums sm:text-sm">
+                    <AlertTriangle size={16} className="shrink-0 text-red-400" />
+                    <span>
+                      電池切れ警告：背後から接近中（あと {hud.batteryOutSecondsLeft.toFixed(1)} 秒）
+                    </span>
+                  </div>
+                )}
                 <div
                   className={`h-1.5 w-1.5 rounded-full transition-transform duration-150 ${
                     hud.interactPrompt
@@ -7029,7 +8349,7 @@ export default function App() {
       {/* PAUSE MODAL                                                         */}
       {/* =================================================================== */}
       {hud.phase === 'paused' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-black/82 p-4 sm:p-6">
+        <div className="absolute inset-0 z-30 flex items-center justify-center overflow-y-auto bg-black/72 p-4 sm:p-6">
           <div className="my-auto w-full max-w-xl border border-white/15 bg-[#0b0d10] p-5 sm:p-8 space-y-5 sm:space-y-6">
             <div className="flex items-center justify-between border-b border-white/10 pb-4">
               <div>
@@ -7050,9 +8370,42 @@ export default function App() {
               </button>
             </div>
 
+            <div className="border border-white/10 bg-black/45 px-3.5 py-2.5">
+              <div className="flex items-center justify-between text-xs text-zinc-300">
+                <span className="flex items-center gap-1.5 font-vhs-mono">
+                  <Sun size={14} className="text-amber-300" />
+                  <span>画面の明るさ</span>
+                </span>
+                <div className="flex items-center gap-2 font-vhs-mono text-[11px]">
+                  <span className="text-amber-200 tabular-nums">
+                    {hud.brightness > 0 ? `+${hud.brightness}%` : `${hud.brightness}%`}
+                  </span>
+                  {hud.brightness !== 0 && (
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.setBrightness(0)}
+                      className="border border-white/15 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-white/40 hover:text-white cursor-pointer"
+                    >
+                      標準
+                    </button>
+                  )}
+                </div>
+              </div>
+              <input
+                type="range"
+                min={-30}
+                max={45}
+                step={5}
+                value={hud.brightness}
+                onChange={(e) => engineRef.current?.setBrightness(Number(e.target.value))}
+                aria-label="画面の明るさ調整"
+                className="mt-2 h-1.5 w-full cursor-pointer accent-amber-400"
+              />
+            </div>
+
             <div className="space-y-2">
               <h3 className="font-vhs-mono text-xs text-zinc-400">
-                回収済み記録（{hud.collectedLogs.length}/8）
+                回収済み記録（{hud.collectedLogs.length}/12）
               </h3>
               {hud.collectedLogs.length === 0 ? (
                 <p className="border border-white/10 bg-black/40 p-3 text-xs text-zinc-500">
@@ -7148,85 +8501,135 @@ export default function App() {
       )}
 
       {/* =================================================================== */}
-      {/* ENDING / TRUTH REVEALED SCREEN                                      */}
+      {/* ENDING EPILOGUE STORY CARDS                                         */}
       {/* =================================================================== */}
-      {hud.phase === 'ending' && (
-        <div className="absolute inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#050607]/95 p-4 sm:p-6">
-          <div className="my-auto w-full max-w-2xl border border-white/15 bg-[#0b0d10] p-6 sm:p-9 space-y-5 sm:space-y-6">
-            <div className="flex items-center justify-between border-b border-white/10 pb-4 font-vhs-mono text-xs text-emerald-400">
-              <span>RECORDING COMPLETE // 地上へ生還</span>
-              <span>TIME {formatTimecode(hud.timecodeSeconds)}</span>
-            </div>
+      {hud.phase === 'ending_story' && (
+        <StorySequenceOverlay
+          key={`ending_story_${getEndingTier(hud.collectedLogs.length)}`}
+          cards={ENDING_ARCHIVES[getEndingTier(hud.collectedLogs.length)].cards}
+          finalLabel="記録を確認する"
+          onStepSound={() => engineRef.current?.playStoryStepSound()}
+          onComplete={() => engineRef.current?.finishEndingStory()}
+        />
+      )}
 
-            <div className="space-y-2">
-              <h2 className="font-horror-display text-3xl font-extrabold text-white">
-                真相記録：旧地下鉄駅封鎖事件
-              </h2>
-              <p className="text-sm leading-relaxed text-zinc-300">
-                1994年11月、この旧地下鉄駅は地盤沈下ではなく「地下空洞の異常に同化した保線主任・佐伯」ごと
-                作業員を生き埋めにして隠蔽されていた。美咲が命懸けで辿り着いた記録テープを持ち帰り、
-                高圧蒸気と封鎖隔壁をかいくぐって地上へ生還した——閉まりかけたリフトの隙間から、
-                今もこちらを見つめる佐伯の姿と美咲の最後の声だけがVHSに焼き付いている。
-              </p>
-            </div>
+      {/* =================================================================== */}
+      {/* ENDING / 3-TIER TRUTH ARCHIVE SCREEN                                */}
+      {/* =================================================================== */}
+      {hud.phase === 'ending' && (() => {
+        const tier = getEndingTier(hud.collectedLogs.length);
+        const archive = ENDING_ARCHIVES[tier];
+        const collectedIds = new Set(hud.collectedLogs.map((l) => l.id));
+        const allLogs = Object.values(TRUTH_LOGS);
+        const count = hud.collectedLogs.length;
 
-            <div className="grid grid-cols-3 gap-3 border-y border-white/10 py-4 font-vhs-mono text-xs">
-              <div>
-                <div className="text-zinc-500">録画時間</div>
-                <div className="mt-1 text-base font-semibold text-white">
-                  {formatTimecode(hud.timecodeSeconds)}
-                </div>
+        return (
+          <div className="absolute inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#050607]/95 p-4 sm:p-6">
+            <div
+              className={`my-auto w-full max-w-2xl border ${archive.borderClass} bg-[#0b0d10] p-6 sm:p-9 space-y-5 sm:space-y-6`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-4 font-vhs-mono text-xs">
+                <span className={archive.accentClass}>
+                  {archive.code} · {archive.label}
+                </span>
+                <span className="text-zinc-400 tabular-nums">
+                  TIME {formatTimecode(hud.timecodeSeconds)}
+                </span>
               </div>
-              <div>
-                <div className="text-zinc-500">回収記録</div>
-                <div className="mt-1 text-base font-semibold text-amber-300">
-                  {hud.collectedLogs.length} / 8
-                </div>
-              </div>
-              <div>
-                <div className="text-zinc-500">怪異遭遇回数</div>
-                <div className="mt-1 text-base font-semibold text-red-400">
-                  {hud.scareCount} 回
-                </div>
-              </div>
-            </div>
 
-            <div className="max-h-44 space-y-2 overflow-y-auto touch-pan-y pr-1">
-              {hud.collectedLogs.map((log) => (
-                <div
-                  key={log.id}
-                  className="border border-white/10 bg-black/45 p-3 space-y-1"
-                >
-                  <div className="text-xs font-semibold text-amber-200">
-                    {log.title}
-                  </div>
-                  <p className="text-xs leading-relaxed text-zinc-300">
-                    {log.body}
+              <div className="space-y-2.5">
+                <h2 className="font-horror-display text-2xl font-extrabold text-white sm:text-3xl [text-wrap:balance]">
+                  {archive.title}
+                </h2>
+                <p className="text-sm leading-relaxed text-zinc-300">
+                  {archive.summary}
+                </p>
+                {count < TOTAL_LOGS_COUNT && (
+                  <p className="font-vhs-mono text-xs text-amber-300/90">
+                    {count < 7
+                      ? `次の分岐「真相解明（7件以上）」まであと ${7 - count} 件 · 全 ${TOTAL_LOGS_COUNT} 件で「完全生還」`
+                      : `真エンディング「完全生還（全 ${TOTAL_LOGS_COUNT} 件回収）」まであと ${TOTAL_LOGS_COUNT - count} 件`}
                   </p>
-                </div>
-              ))}
-            </div>
+                )}
+              </div>
 
-            <div className="flex flex-wrap gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startGame()}
-                className="flex items-center gap-2 bg-red-700 px-6 py-3 text-sm font-bold text-white hover:bg-red-600 cursor-pointer"
-              >
-                <RotateCcw size={15} />
-                <span>もう一度潜入する</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.returnToTitle()}
-                className="border border-white/15 px-5 py-3 text-sm text-zinc-300 hover:bg-white/10 cursor-pointer"
-              >
-                タイトル画面へ
-              </button>
+              <div className="grid grid-cols-3 gap-3 border-y border-white/10 py-4 font-vhs-mono text-xs">
+                <div>
+                  <div className="text-zinc-500">録画時間</div>
+                  <div className="mt-1 text-base font-semibold text-white tabular-nums">
+                    {formatTimecode(hud.timecodeSeconds)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-zinc-500">回収記録</div>
+                  <div className="mt-1 text-base font-semibold text-amber-300 tabular-nums">
+                    {count} / {TOTAL_LOGS_COUNT}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-zinc-500">怪異遭遇回数</div>
+                  <div className="mt-1 text-base font-semibold text-red-400 tabular-nums">
+                    {hud.scareCount} 回
+                  </div>
+                </div>
+              </div>
+
+              <div className="max-h-48 space-y-2 overflow-y-auto touch-pan-y pr-1">
+                {allLogs.map((log) => {
+                  const found = collectedIds.has(log.id);
+                  return (
+                    <div
+                      key={log.id}
+                      className={`border p-3 space-y-1 ${
+                        found
+                          ? 'border-white/15 bg-black/45'
+                          : 'border-white/5 bg-black/25'
+                      }`}
+                    >
+                      {found ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-200">
+                            <span>{log.title}</span>
+                            <span className="font-vhs-mono text-[11px] text-zinc-500 shrink-0">
+                              SECTOR 0{log.sector}
+                            </span>
+                          </div>
+                          <p className="text-xs leading-relaxed text-zinc-300">
+                            {log.body}
+                          </p>
+                        </>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2 font-vhs-mono text-xs text-zinc-500">
+                          <span>未回収の記録テープ</span>
+                          <span>SECTOR 0{log.sector}</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.startGame()}
+                  className="flex min-h-[44px] items-center gap-2 bg-red-700 px-6 py-3 text-sm font-bold text-white hover:bg-red-600 cursor-pointer"
+                >
+                  <RotateCcw size={15} />
+                  <span>もう一度潜入する</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.returnToTitle()}
+                  className="min-h-[44px] border border-white/15 px-5 py-3 text-sm text-zinc-300 hover:bg-white/10 cursor-pointer"
+                >
+                  タイトル画面へ
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
