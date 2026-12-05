@@ -26,7 +26,7 @@ npm run build
 
 ## GitHub での公開手順（GitHub Pages）
 
-このリポジトリには `.github/workflows/deploy.yml` と相対パス設定（`base: './'`）が含まれているため、そのまま GitHub にプッシュして公開できます。
+このリポジトリには `.github/workflows/deploy.yml` とシングルファイルビルド設定（`vite-plugin-singlefile` + `base: './'`）が含まれています。ビルドすると `dist/index.html` の**1ファイルのみ**に出力されるため、GitHub Actions での自動公開はもちろん、生成された `index.html` 1枚だけをそのまま GitHub Pages にアップロードして動かすこともできます。
 
 1. GitHub で新しいリポジトリを作成し、このプロジェクトを `main` ブランチへプッシュします。
    ```bash
@@ -41,7 +41,7 @@ npm run build
 
 ## 構成
 
-- `src/App.tsx`: ゲーム画面、VHS風HUD、タイトル／ポーズ／ゲームオーバー／エンディングUI
-- `src/components/MobileControls.tsx`: スマホ向けマルチタッチ視点・移動スティック・アクションボタン
-- `src/game/`: Three.js エンジン、マップ生成、プロシージャルテクスチャ、VHSシェーダー、Web Audio音響
+- `src/App.tsx`: ゲームエンジン・3Dマップ・プロシージャル素材・Web Audio音響・スマホ操作・React HUDをすべて1ファイルに統合
+- `src/index.css`: Tailwind CSS・VHSフォント・タッチ制御用ベーススタイル
+- `index.html`: エントリーHTML
 - `.github/workflows/deploy.yml`: GitHub Pages 自動デプロイ設定
