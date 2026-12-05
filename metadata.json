@@ -1,0 +1,6 @@
+{
+  "name": "廃線記録：旧地下鉄第4深層",
+  "description": "停電した旧地下鉄の廃駅とトンネルを舞台に、VHS録画風の粗いノイズ映像と急接近・振り返り・偽の安全地帯によるびっくり演出の中で最深部の真相を暴く3D一人称ホラーゲーム。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
