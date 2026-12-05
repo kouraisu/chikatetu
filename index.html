@@ -27,7 +27,34 @@
   </head>
   <body class="bg-[#050607] text-[#e5e7eb] overflow-hidden select-none">
     <div id="root"></div>
-    <script type="module" src="/src/App.tsx"></script>
+    <script>
+      window.__LOAD_STATIC_BUILD = function () {
+        if (window.__GAME_BOOTED__) return;
+        var p = window.location.pathname;
+        if (p.indexOf('/docs/') !== -1) return;
+        var base = p.endsWith('/') ? p : p.replace(/[^/]*$/, '');
+        var target = base + 'docs/index.html';
+        fetch(target, { method: 'HEAD' })
+          .then(function (r) {
+            if (r.ok && !window.__GAME_BOOTED__) {
+              window.location.replace(target);
+            }
+          })
+          .catch(function () {});
+      };
+      if (!/localhost|127\.0\.0\.1|\.run\.app$/i.test(window.location.hostname)) {
+        window.setTimeout(function () {
+          if (!window.__GAME_BOOTED__) {
+            window.__LOAD_STATIC_BUILD();
+          }
+        }, 1200);
+      }
+    </script>
+    <script
+      type="module"
+      src="/src/App.tsx"
+      onerror="window.__LOAD_STATIC_BUILD && window.__LOAD_STATIC_BUILD()"
+    ></script>
   </body>
 </html>
 

@@ -6617,13 +6617,18 @@ export default function App() {
     const container = mountRef.current;
     if (!container) return;
 
-    const engine = new HorrorEngine(container, (snapshot) => {
-      setHud(snapshot);
-    });
-    engineRef.current = engine;
+    let engine: HorrorEngine | null = null;
+    try {
+      engine = new HorrorEngine(container, (snapshot) => {
+        setHud(snapshot);
+      });
+      engineRef.current = engine;
+    } catch {
+      setHud((prev) => ({ ...prev, contextLost: true }));
+    }
 
     return () => {
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
     };
   }, []);
@@ -7113,4 +7118,17 @@ export default function App() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+(window as unknown as { __GAME_BOOTED__?: boolean }).__GAME_BOOTED__ = true;
+
+const mountGame = () => {
+  const rootEl = document.getElementById('root');
+  if (rootEl) {
+    createRoot(rootEl).render(<App />);
+  }
+};
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', mountGame, { once: true });
+} else {
+  mountGame();
+}

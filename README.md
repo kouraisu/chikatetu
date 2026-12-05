@@ -26,22 +26,19 @@ npm run build
 
 ## GitHub での公開手順（GitHub Pages）
 
-このリポジトリには `.github/workflows/deploy.yml` とシングルファイルビルド設定（`vite-plugin-singlefile` + `base: './'`）が含まれています。ビルドすると `dist/index.html` の**1ファイルのみ**に出力されるため、GitHub Actions での自動公開はもちろん、生成された `index.html` 1枚だけをそのまま GitHub Pages にアップロードして動かすこともできます。
+このリポジトリには、ビルド済みの単一HTMLファイル（`docs/index.html`）と自動デプロイ設定（`.github/workflows/deploy.yml`）の両方が含まれています。どの公開方法を選んでもそのまま動作します。
 
-1. GitHub で新しいリポジトリを作成し、このプロジェクトを `main` ブランチへプッシュします。
-   ```bash
-   git add .
-   git commit -m "Initial commit"
-   git branch -M main
-   git remote add origin https://github.com/<あなたのユーザー名>/<リポジトリ名>.git
-   git push -u origin main
-   ```
-2. GitHub リポジトリの **Settings → Pages → Build and deployment → Source** で **GitHub Actions** を選択します。
-3. 自動ビルド完了後、発行された URL から PC・スマホどちらでもプレイできます。
+- **方法1（標準ブランチ公開：`main` / `/ (root)` または `/docs`）**
+  - GitHub リポジトリの **Settings → Pages** で `Deploy from a branch` を選択し、`main` ブランチの `/ (root)` または `/docs` を選んで保存します（`/ (root)` の場合は自動で `docs/index.html` が読み込まれます）。
+- **方法2（GitHub Actions 自動ビルド公開）**
+  - **Settings → Pages → Build and deployment → Source** で **GitHub Actions** を選択します。
+- **方法3（1ファイルだけ別リポジトリで使う）**
+  - `docs/index.html` をダウンロードし、`index.html` にリネームして単体でアップロードするだけでもそのままプレイできます。
 
 ## 構成
 
 - `src/App.tsx`: ゲームエンジン・3Dマップ・プロシージャル素材・Web Audio音響・スマホ操作・React HUDをすべて1ファイルに統合
 - `src/index.css`: Tailwind CSS・VHSフォント・タッチ制御用ベーススタイル
-- `index.html`: エントリーHTML
+- `docs/index.html`: ビルド済みの単一HTMLファイル（これ1枚だけで動作）
+- `index.html`: 開発用エントリー兼 GitHub Pages 自動フォールバックHTML
 - `.github/workflows/deploy.yml`: GitHub Pages 自動デプロイ設定
