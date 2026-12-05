@@ -10,6 +10,8 @@ import {
   Flashlight,
   Hand,
   Zap,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -4356,7 +4358,8 @@ export class HorrorEngine {
     this.hemiLight = new THREE.HemisphereLight(0x202926, 0x050607, 0.18);
     this.scene.add(this.hemiLight);
 
-    this.camera = new THREE.PerspectiveCamera(72, width / height, 0.1, 85);
+    const initialFov = width / height < 0.85 ? 86 : 72;
+    this.camera = new THREE.PerspectiveCamera(initialFov, width / height, 0.1, 85);
     this.camera.position.copy(this.playerPos);
 
     // Minimal close-range bounce so pitch black stays dark beyond arm's reach
@@ -4488,6 +4491,7 @@ export class HorrorEngine {
     };
 
     window.addEventListener('resize', this.boundResize);
+    window.addEventListener('orientationchange', this.boundResize);
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('blur', this.boundBlur);
@@ -4845,6 +4849,7 @@ export class HorrorEngine {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
+    this.camera.fov = w / h < 0.85 ? 86 : 72;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     if (this.composer && this.vhsPass) {
@@ -6289,6 +6294,7 @@ export class HorrorEngine {
     clearTimeout(this.frameId);
 
     window.removeEventListener('resize', this.boundResize);
+    window.removeEventListener('orientationchange', this.boundResize);
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('blur', this.boundBlur);
@@ -6482,7 +6488,7 @@ export function MobileControls({ engineRef, hud }: MobileControlsProps) {
       />
 
       {/* Bottom Thumb Zones: Left Analog Stick & Right Action Cluster */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between px-4 pb-6 sm:px-8 sm:pb-8">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-8 sm:pb-8 [@media(max-height:500px)]:pb-3">
         {/* Left Thumb: Virtual Movement Joystick */}
         <div
           ref={stickBaseRef}
@@ -6490,7 +6496,7 @@ export function MobileControls({ engineRef, hud }: MobileControlsProps) {
           onTouchMove={handleStickTouchMove}
           onTouchEnd={handleStickTouchEnd}
           onTouchCancel={handleStickTouchEnd}
-          className="pointer-events-auto relative flex h-28 w-28 touch-none items-center justify-center rounded-full border border-white/25 bg-[#08090b]/60"
+          className="pointer-events-auto relative flex h-28 w-28 touch-none items-center justify-center rounded-full border border-white/25 bg-[#08090b]/60 [@media(max-height:500px)]:h-24 [@media(max-height:500px)]:w-24"
           aria-label="移動スティック"
         >
           <div className="pointer-events-none absolute inset-x-5 top-1/2 h-px -translate-y-1/2 bg-white/15" />
@@ -6612,6 +6618,78 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<HorrorEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenHint, setFullscreenHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
+  }, []);
+
+  const enterFullscreenSafe = async (notifyUnsupported: boolean) => {
+    const rootEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (rootEl.requestFullscreen) {
+        await rootEl.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+        const orient = screen.orientation as ScreenOrientation & {
+          lock?: (orientation: string) => Promise<void>;
+        };
+        await orient?.lock?.('landscape').catch(() => {});
+        return;
+      }
+      if (rootEl.webkitRequestFullscreen) {
+        await rootEl.webkitRequestFullscreen();
+        return;
+      }
+    } catch {
+      // Fallback below when blocked
+    }
+    if (notifyUnsupported) {
+      setFullscreenHint(
+        '横画面に回転するか、ブラウザの「ホーム画面に追加」から全画面表示できます',
+      );
+      window.setTimeout(() => setFullscreenHint(null), 4500);
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const active = Boolean(document.fullscreenElement || doc.webkitFullscreenElement);
+    if (active) {
+      try {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+        screen.orientation?.unlock?.();
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+    await enterFullscreenSafe(true);
+  };
+
+  const handleStartGame = () => {
+    if (hud.touchMode && window.self === window.top) {
+      void enterFullscreenSafe(false);
+    }
+    engineRef.current?.startGame();
+  };
 
   useEffect(() => {
     const container = mountRef.current;
@@ -6634,7 +6712,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#050607] text-[#e5e7eb]">
+    <div className="fixed inset-0 w-full h-[100dvh] overflow-hidden bg-[#050607] text-[#e5e7eb]">
       {/* Isolated WebGL Viewport Container */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full touch-none" />
 
@@ -6689,16 +6767,34 @@ export default function App() {
               <span className="text-zinc-400">1994.11.14</span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => engineRef.current?.toggleMute()}
-              className="flex items-center gap-2 border border-white/15 bg-[#0a0b0d]/90 px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-white/35 hover:text-white cursor-pointer"
-              aria-label={hud.muted ? '音声オン' : 'ミュート'}
-            >
-              {hud.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-              <span>{hud.muted ? '音声オフ' : '音声オン'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="flex items-center gap-1.5 border border-white/15 bg-[#0a0b0d]/90 px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-white/35 hover:text-white cursor-pointer"
+                aria-label={isFullscreen ? '全画面解除' : '全画面表示'}
+              >
+                {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                <span>{isFullscreen ? '通常表示' : '全画面'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleMute()}
+                className="flex items-center gap-2 border border-white/15 bg-[#0a0b0d]/90 px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-white/35 hover:text-white cursor-pointer"
+                aria-label={hud.muted ? '音声オン' : 'ミュート'}
+              >
+                {hud.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                <span>{hud.muted ? '音声オフ' : '音声オン'}</span>
+              </button>
+            </div>
           </div>
+
+          {fullscreenHint && (
+            <div className="mx-auto border border-amber-400/40 bg-[#0b0d10]/95 px-4 py-2 text-center text-xs text-amber-200">
+              {fullscreenHint}
+            </div>
+          )}
 
           {/* Center-Left Editorial Title Lockup */}
           <div className="mx-auto flex w-full max-w-4xl flex-col items-start gap-6">
@@ -6731,7 +6827,7 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <button
                 type="button"
-                onClick={() => engineRef.current?.startGame()}
+                onClick={handleStartGame}
                 className="flex items-center gap-3 border border-red-500/70 bg-red-700/90 px-7 py-3.5 text-sm font-bold tracking-wider text-white transition-colors hover:bg-red-600 cursor-pointer"
               >
                 <Play size={16} fill="currentColor" />
@@ -6750,7 +6846,7 @@ export default function App() {
           {/* Single Flat Control-Hint Line */}
           <div className="border-t border-white/10 pt-4 font-vhs-mono text-xs text-zinc-400">
             {hud.touchMode
-              ? '左スティック 移動 · 画面ドラッグ 視点 · 右ボタン ライト / 走る / 調べる'
+              ? '左スティック 移動 · 画面ドラッグ 視点 · 右ボタン ライト / 走る / 調べる（横画面・全画面対応）'
               : 'WASD 移動 · Shift 走る · F 懐中電灯 · E 調べる · マウス 視点 · Esc ポーズ'}
           </div>
         </div>
@@ -6765,11 +6861,11 @@ export default function App() {
             <MobileControls engineRef={engineRef} hud={hud} />
           )}
 
-          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-3 sm:p-6">
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-6">
             {/* Top Bar Perimeter OSD */}
             <div className="flex items-start justify-between gap-2 sm:gap-4">
               {/* Top-Left: REC + Timecode + Sector/Objective */}
-              <div className="min-w-0 max-w-[56vw] space-y-1 sm:max-w-none sm:space-y-1.5">
+              <div className="min-w-0 max-w-[52vw] space-y-1 sm:max-w-none sm:space-y-1.5">
                 <div className="flex items-center gap-2 font-vhs-mono text-xs tracking-wider text-zinc-100 sm:gap-3 sm:text-sm">
                   <span className="flex items-center gap-1.5 font-semibold text-red-500">
                     <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -6811,6 +6907,15 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={toggleFullscreen}
+                    className="flex min-h-[38px] min-w-[38px] items-center justify-center border border-white/15 bg-[#090a0c]/85 p-1.5 text-zinc-300 hover:border-white/40 hover:text-white cursor-pointer sm:min-h-0 sm:min-w-0"
+                    aria-label={isFullscreen ? '全画面解除' : '全画面表示'}
+                  >
+                    {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => engineRef.current?.toggleMute()}
                     className="flex min-h-[38px] min-w-[38px] items-center justify-center border border-white/15 bg-[#090a0c]/85 p-1.5 text-zinc-300 hover:border-white/40 hover:text-white cursor-pointer sm:min-h-0 sm:min-w-0"
                     aria-label="ミュート切替"
@@ -6827,6 +6932,12 @@ export default function App() {
                     <Pause size={15} />
                   </button>
                 </div>
+
+                {fullscreenHint && (
+                  <div className="max-w-[260px] border border-amber-400/40 bg-[#090a0c]/95 px-2.5 py-1 text-right text-[11px] text-amber-200">
+                    {fullscreenHint}
+                  </div>
+                )}
 
                 {hud.hasMainFuse && !hud.breakerPulled && (
                   <div className="font-vhs-mono text-[11px] text-amber-300 sm:text-xs">
@@ -6876,11 +6987,13 @@ export default function App() {
             {/* Bottom Bar: Stamina & Story Subtitle */}
             <div
               className={`flex flex-col items-center gap-2.5 ${
-                hud.touchMode ? 'pb-32 sm:pb-36' : ''
+                hud.touchMode
+                  ? 'pb-32 sm:pb-36 [@media(max-height:500px)]:pb-3'
+                  : ''
               }`}
             >
               {hud.subtitle && (
-                <div className="max-w-2xl border border-white/15 bg-[#07080a]/92 px-4 py-2.5 text-center text-xs leading-relaxed text-zinc-100 sm:px-5 sm:py-3 sm:text-sm">
+                <div className="max-w-2xl border border-white/15 bg-[#07080a]/92 px-4 py-2.5 text-center text-xs leading-relaxed text-zinc-100 sm:px-5 sm:py-3 sm:text-sm [@media(max-height:500px)]:max-w-md [@media(max-height:500px)]:py-1.5">
                   {hud.subtitle}
                 </div>
               )}
