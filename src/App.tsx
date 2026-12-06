@@ -144,8 +144,11 @@ export const VHSShader = {
     uniform vec2 uResolution;
     varying vec2 vUv;
 
+    // Classic VHS grain hash with modulo phase wrapping so sin() never loses precision over time
     float rand(vec2 co) {
-      return fract(sin(dot(co.xy, vec2(12.9898, 78.233))) * 43758.5453);
+      float dt = dot(mod(co.xy, 256.0), vec2(12.9898, 78.233));
+      float sn = mod(dt, 6.2831853);
+      return fract(sin(sn) * 43758.5453);
     }
 
     vec2 barrelDistort(vec2 uv, float k) {
@@ -155,7 +158,11 @@ export const VHSShader = {
     }
 
     void main() {
-      vec2 uv = barrelDistort(vUv, 0.08 + uGlitchIntensity * 0.16);
+      float t = mod(uTime, 120.0);
+      float glitch = clamp(uGlitchIntensity, 0.0, 2.0);
+      vec2 safeRes = max(uResolution, vec2(320.0, 240.0));
+
+      vec2 uv = barrelDistort(vUv, 0.08 + glitch * 0.16);
 
       // Out of curved CRT border
       if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
@@ -164,18 +171,18 @@ export const VHSShader = {
       }
 
       // VHS horizontal tracking jitter + random tear bands
-      float lineNoise = rand(vec2(floor(uv.y * 220.0), floor(uTime * 28.0)));
-      float tearBand = step(0.96 - uGlitchIntensity * 0.35, rand(vec2(floor(uv.y * 22.0), floor(uTime * 15.0))));
-      float tearShift = (lineNoise - 0.5) * (0.001 + uGlitchIntensity * 0.085) * (0.25 + tearBand * 2.4);
+      float lineNoise = rand(vec2(floor(uv.y * 220.0), floor(t * 28.0)));
+      float tearBand = step(0.96 - glitch * 0.35, rand(vec2(floor(uv.y * 22.0), floor(t * 15.0))));
+      float tearShift = (lineNoise - 0.5) * (0.001 + glitch * 0.085) * (0.25 + tearBand * 2.4);
 
       // Bottom tape head switching noise strip (kept subtle)
       float headSwitch = smoothstep(0.025, 0.0, uv.y);
-      tearShift += headSwitch * (rand(vec2(uv.y * 100.0, uTime)) - 0.5) * 0.03;
+      tearShift += headSwitch * (rand(vec2(uv.y * 100.0, t)) - 0.5) * 0.03;
 
       vec2 sampleUv = vec2(clamp(uv.x + tearShift, 0.001, 0.999), uv.y);
 
       // Chromatic aberration
-      float ca = uChromaticAberration + uGlitchIntensity * 0.016;
+      float ca = uChromaticAberration + glitch * 0.016;
       vec2 dir = sampleUv - 0.5;
       float r = texture2D(tDiffuse, clamp(sampleUv - dir * ca, 0.001, 0.999)).r;
       float g = texture2D(tDiffuse, sampleUv).g;
@@ -190,16 +197,16 @@ export const VHSShader = {
       col = pow(max(col, vec3(0.00001)), vec3(gammaExp)) * gain;
 
       // Subtle scanlines
-      float scan = sin(uv.y * uResolution.y * 1.15) * 0.018;
+      float scan = sin(mod(uv.y * safeRes.y * 1.15, 6.2831853)) * 0.018;
       col -= scan;
 
       // Balanced VHS film grain & tracking snow
-      float grain = (rand(uv * uResolution * 0.45 + uTime * 37.0) - 0.5) * (uNoiseIntensity + uGlitchIntensity * 0.34);
+      float grain = (rand(uv * safeRes * 0.45 + t * 37.0) - 0.5) * (uNoiseIntensity + glitch * 0.34);
       col += grain;
 
       // White static snow streaks during strong glitches
-      float snow = step(0.992 - uGlitchIntensity * 0.14, rand(vec2(floor(uv.x * 140.0), floor(uv.y * 240.0) + uTime * 90.0)));
-      col += vec3(snow * (0.25 + uGlitchIntensity * 0.65));
+      float snow = step(0.992 - glitch * 0.14, rand(vec2(floor(uv.x * 140.0), floor(uv.y * 240.0) + t * 90.0)));
+      col += vec3(snow * (0.25 + glitch * 0.65));
 
       // Red emergency tint & scare flash
       col = mix(col, col * vec3(1.55, 0.34, 0.3), uRedTint);
@@ -233,7 +240,7 @@ export class HorrorAudioEngine {
 
   public unlock(): void {
     if (this.initialized) {
-      if (this.ctx && this.ctx.state === 'suspended') {
+      if (this.ctx && this.ctx.state !== 'running') {
         void this.ctx.resume();
       }
       return;
@@ -324,7 +331,8 @@ export class HorrorAudioEngine {
   public setTension(tension: number, active: boolean): void {
     if (!this.ctx || !this.staticGain || !this.ambientGain) return;
     const now = this.ctx.currentTime;
-    const clamped = Math.max(0, Math.min(1, tension));
+    const safeTension = Number.isFinite(tension) ? tension : 0;
+    const clamped = Math.max(0, Math.min(1, safeTension));
     this.staticGain.gain.setTargetAtTime(
       active ? 0.02 + clamped * 0.22 : 0.015,
       now,
@@ -4632,6 +4640,54 @@ function detectSoftwareWebGL(): boolean {
   return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
 }
 
+const SECTOR5_NAV_NODES: readonly { x: number; z: number }[] = [
+  { x: 0, z: -178.5 }, // 0: north entry
+  { x: -2.1, z: -184.5 }, // 1: cmd NW
+  { x: 2.1, z: -184.5 }, // 2: cmd NE
+  { x: -2.3, z: -188.0 }, // 3: cmd W flank
+  { x: 2.3, z: -188.0 }, // 4: cmd E flank
+  { x: -2.1, z: -191.5 }, // 5: cmd SW
+  { x: 2.1, z: -191.5 }, // 6: cmd SE
+  { x: -5.5, z: -187.15 }, // 7: archive doorway
+  { x: -8.0, z: -187.15 }, // 8: archive inside
+  { x: 5.5, z: -187.15 }, // 9: generator doorway
+  { x: 7.8, z: -187.15 }, // 10: generator inside
+  { x: 0, z: -197.5 }, // 11: cmd south before shutter4
+  { x: 0, z: -202.2 }, // 12: escape north after shutter4
+  { x: 0, z: -205.4 }, // 13: escape valve / north duct junction
+  { x: 0, z: -210.5 }, // 14: escape mid before isolation gate
+  { x: 0, z: -216.4 }, // 15: escape south after gate / south duct junction
+  { x: -3.6, z: -205.4 }, // 16: duct north
+  { x: -3.8, z: -210.9 }, // 17: duct mid
+  { x: -3.6, z: -216.4 }, // 18: duct south
+  { x: 0, z: -224.0 }, // 19: escape deep corridor
+  { x: 0, z: -232.0 }, // 20: lift approach
+];
+
+const SECTOR5_NAV_EDGES: readonly (readonly number[])[] = [
+  [1, 2], // 0
+  [0, 2, 3, 7], // 1
+  [0, 1, 4, 9], // 2
+  [1, 5, 7], // 3
+  [2, 6, 9], // 4
+  [3, 6, 7, 11], // 5
+  [4, 5, 9, 11], // 6
+  [1, 3, 5, 8], // 7
+  [7], // 8
+  [2, 4, 6, 10], // 9
+  [9], // 10
+  [5, 6, 12], // 11
+  [11, 13], // 12
+  [12, 14, 16], // 13
+  [13, 15], // 14
+  [14, 18, 19], // 15
+  [13, 17], // 16
+  [16, 18], // 17
+  [15, 17], // 18
+  [15, 20], // 19
+  [19], // 20
+];
+
 export class HorrorEngine {
   private container: HTMLElement;
   private onHudUpdate: (snapshot: HudSnapshot) => void;
@@ -4727,9 +4783,31 @@ export class HorrorEngine {
   private safeRoomDoorImpactFired = false;
   private tunnelAmbushActive = false;
   private tunnelAmbushZ = -81;
+  private tunnelAmbushLurking = false;
+  private entityStalkerActive = false;
   private entityStunTimer = 0;
   private steamCloudTimer = 0;
   private elevatorWaitTimer = 0;
+
+  // Sight-gated vanish scare & smart AI state
+  private playerVelX = 0;
+  private playerVelZ = 0;
+  private playerMoving = false;
+  private playerSprinting = false;
+  private scareAwaitSight = false;
+  private scareMinDot = 0.6;
+  private scareMaxDist = 22;
+  private scareRequireLOS = true;
+  private scareOnSeen: (() => void) | null = null;
+  private scareBoundsCheck: (() => boolean) | null = null;
+  private entityLastKnownX = 0;
+  private entityLastKnownZ = -188;
+  private entityAlertState: 'hunting' | 'investigating' | 'intercepting' = 'hunting';
+  private entityMemoryTimer = 0;
+  private entityStuckTimer = 0;
+  private entityLastPosX = 0;
+  private entityLastPosZ = 0;
+  private entityWhiskerSign = 1;
   private elevatorCutsceneTimer = 0;
   private elevatorScareFired = false;
   private elevatorDiveStartX = 0;
@@ -4764,6 +4842,7 @@ export class HorrorEngine {
   private boundPointerLockChange: () => void;
   private boundContextLost: (e: Event) => void;
   private boundContextRestored: () => void;
+  private boundVisibilityChange: () => void;
   private boundTouchStart: () => void;
 
   constructor(
@@ -4933,7 +5012,18 @@ export class HorrorEngine {
     };
     this.boundContextRestored = () => {
       this.contextLost = false;
+      this.onResize();
+      this.applyBrightness();
       this.pushHud(true);
+    };
+    this.boundVisibilityChange = () => {
+      if (!document.hidden) {
+        this.audio.unlock();
+        this.clock.getDelta();
+        this.onResize();
+      } else {
+        this.heldKeys.clear();
+      }
     };
     this.boundTouchStart = () => {
       this.lastTouchAt = performance.now();
@@ -4956,6 +5046,7 @@ export class HorrorEngine {
     });
     this.renderer.domElement.addEventListener('mousedown', this.boundMouseDown);
     document.addEventListener('pointerlockchange', this.boundPointerLockChange);
+    document.addEventListener('visibilitychange', this.boundVisibilityChange);
     this.renderer.domElement.addEventListener(
       'webglcontextlost',
       this.boundContextLost,
@@ -5032,49 +5123,124 @@ export class HorrorEngine {
   public restartCheckpoint(): void {
     this.audio.unlock();
     const sector = this.getCurrentSector();
+
+    const resetInteractables = (ids: string[], enabled = true) => {
+      const idSet = new Set(ids);
+      this.world.interactables.forEach((item) => {
+        if (idSet.has(item.id)) {
+          item.enabled = enabled;
+          item.mesh.visible = true;
+        }
+      });
+    };
+
+    const dropLogs = (ids: string[]) => {
+      const idSet = new Set(ids);
+      this.collectedLogs = this.collectedLogs.filter((l) => !idSet.has(l.id));
+    };
+
+    const dropScares = (ids: string[]) => {
+      for (const id of ids) {
+        this.triggeredScares.delete(id);
+      }
+    };
+
     if (sector === 1) {
-      this.playerPos.set(0, PLAYER_EYE_HEIGHT, 7.8);
-      this.yaw = 0;
+      this.resetWorldState();
     } else if (sector === 2) {
       this.playerPos.set(0, PLAYER_EYE_HEIGHT, -34.5);
       this.yaw = 0;
-      if (this.safeRoomPhase !== 'done') {
-        this.safeRoomPhase = 'idle';
-        this.safeRoomTimer = 0;
-        this.safeRoomDoorImpactFired = false;
-        this.hasMasterKey = false;
-        this.world.officeDoor.closed = false;
-        this.world.officeDoor.doorPanel.position.x = -4.22;
-        this.world.officeDoor.collider.active = false;
-        this.world.officeDoor.ledMat.color.setHex(0x52525b);
-        this.world.officeDoor.ledMat.emissive.setHex(0x27272a);
-        this.world.officeLamp.shattered = false;
-        this.world.officeLamp.light.color.setHex(0xffb454);
-        this.world.officeLamp.light.intensity = 3.4;
-        this.world.officeLamp.bulbMat.color.setHex(0xfef08a);
-        this.world.officeLamp.bulbMat.emissive.setHex(0xf59e0b);
-        this.world.officeLamp.bulbMat.emissiveIntensity = 2.5;
-        this.world.officeLamp.crtMat.emissive.setHex(0x4ade80);
-        this.world.officeLamp.crtMat.emissiveIntensity = 0.55;
-        this.world.interactables.forEach((item) => {
-          if (item.id === 'master_key') {
-            item.enabled = true;
-            item.mesh.visible = true;
-          } else if (item.id === 'office_door_btn') {
-            item.enabled = false;
-          }
-        });
-      }
+
+      // Reset all Sector 2 progression, doors, scares, logs & pickups
+      dropScares(['story_train', 's2_window_peek']);
+      dropLogs(['log_train', 'log2']);
+      this.safeRoomPhase = 'idle';
+      this.safeRoomTimer = 0;
+      this.safeRoomDoorImpactFired = false;
+      this.hasMasterKey = false;
+
+      this.world.officeDoor.closed = false;
+      this.world.officeDoor.doorPanel.position.x = -4.22;
+      this.world.officeDoor.collider.active = false;
+      this.world.officeDoor.ledMat.color.setHex(0x52525b);
+      this.world.officeDoor.ledMat.emissive.setHex(0x27272a);
+      this.world.officeLamp.shattered = false;
+      this.world.officeLamp.light.color.setHex(0xffb454);
+      this.world.officeLamp.light.intensity = 3.4;
+      this.world.officeLamp.bulbMat.color.setHex(0xfef08a);
+      this.world.officeLamp.bulbMat.emissive.setHex(0xf59e0b);
+      this.world.officeLamp.bulbMat.emissiveIntensity = 2.5;
+      this.world.officeLamp.crtMat.emissive.setHex(0x4ade80);
+      this.world.officeLamp.crtMat.emissiveIntensity = 0.55;
+
+      this.world.door2.open = false;
+      this.world.door2.doorPanel.position.y = 1.525;
+      this.world.door2.collider.active = true;
+
+      resetInteractables(
+        ['master_key', 'door2_lock', 'battery_catwalk', 'battery_s2', 'log_train', 'log2'],
+        true,
+      );
+      resetInteractables(['office_door_btn'], false);
     } else if (sector === 3) {
       this.playerPos.set(0, PLAYER_EYE_HEIGHT, -78.5);
       this.yaw = 0;
+
+      // Reset all Sector 3 scares, gate, logs & pickups
+      dropScares(['story_tunnel', 's3_gallery_peek', 's4_tunnel_ambush']);
+      dropLogs(['log3']);
+
+      this.world.door3.open = false;
+      this.world.door3.doorPanel.position.y = 1.525;
+      this.world.door3.collider.active = true;
+
+      resetInteractables(['door3_lock', 'battery_gallery', 'battery1', 'log3'], true);
     } else if (sector === 4) {
       this.playerPos.set(0, PLAYER_EYE_HEIGHT, -120.5);
       this.yaw = 0;
+
+      // Reset all Sector 4 breaker, gate, scares, logs & pickups
+      dropScares([
+        'story_substation',
+        'story_excavation',
+        's4_borehole_peek',
+        's4_borehole_flash',
+        's4_passage_shadow',
+      ]);
+      dropLogs(['log_substation', 'log_misaki_bag', 'log_excavation']);
+
+      this.substationBreakerPulled = false;
+      this.world.substationBreaker.pulled = false;
+      this.world.substationBreaker.leverPivot.rotation.x = -0.6;
+      this.world.substationBreaker.ledMat.color.setHex(0xef4444);
+      this.world.substationBreaker.ledMat.emissive.setHex(0xef4444);
+
+      this.world.door4.open = false;
+      this.world.door4.doorPanel.position.y = 1.525;
+      this.world.door4.collider.active = true;
+
+      resetInteractables(
+        [
+          'substation_breaker',
+          'door4_lock',
+          'battery_s4_bore',
+          'battery_s4_pass',
+          'log_substation',
+          'log_misaki_bag',
+          'log_excavation',
+        ],
+        true,
+      );
     } else {
       this.playerPos.set(0, PLAYER_EYE_HEIGHT, this.finalTapeCollected ? -191.5 : -178.5);
       this.yaw = 0;
+      if (!this.finalTapeCollected) {
+        dropScares(['story_bunker']);
+        dropLogs(['log_escape_cam', 'log_bunker']);
+        resetInteractables(['battery_s5', 'log_escape_cam', 'log_bunker', 'final_tape'], true);
+      }
     }
+
     this.pitch = 0;
     this.stamina = 100;
     this.battery = Math.max(this.battery, 75);
@@ -5083,9 +5249,16 @@ export class HorrorEngine {
     this.lowBatteryWarned = false;
     this.criticalBatteryWarned = false;
     this.flashlightOn = true;
+    this.subtitle = null;
+    this.subtitleTimer = 0;
+    this.currentInteractPrompt = null;
     this.entityVisible = false;
     this.entity.group.visible = false;
     this.entityStunTimer = 0;
+    this.tunnelAmbushActive = false;
+    this.tunnelAmbushLurking = false;
+    this.entityStalkerActive = false;
+    this.clearActiveScareState();
     this.steamCloudTimer = 0;
     this.elevatorWaitTimer = 0;
     this.elevatorCutsceneTimer = 0;
@@ -5096,10 +5269,15 @@ export class HorrorEngine {
     this.chaseIntroTimer = 0;
     this.deathReason = '';
     this.entityChaseActive = this.finalTapeCollected;
+    this.entityLastKnownX = this.playerPos.x;
+    this.entityLastKnownZ = this.playerPos.z;
+    this.entityAlertState = 'hunting';
+    this.entityMemoryTimer = 0;
+    this.entityStuckTimer = 0;
     this.applyBrightness();
 
     if (this.finalTapeCollected) {
-      // Reset escape gimmicks cleanly so player can replay the Sector 5 escape run fairly
+      // Reset escape gimmicks & escape corridor battery cleanly so player can replay Sector 5 escape fairly
       this.world.steamValve.used = false;
       this.world.steamValve.wheelPivot.rotation.z = 0;
       this.world.steamValve.steamCloud.visible = false;
@@ -5123,13 +5301,11 @@ export class HorrorEngine {
       this.world.elevator.statusLight.color.setHex(0xef4444);
       this.world.elevator.statusLight.emissive.setHex(0xef4444);
 
-      this.world.interactables.forEach((item) => {
-        if (item.id === 'steam_valve' || item.id === 'escape_switch' || item.id === 'elevator_btn') {
-          item.enabled = true;
-        }
-      });
+      resetInteractables(['steam_valve', 'escape_switch', 'elevator_btn', 'battery_s5_esc'], true);
 
       this.entity.group.position.set(2.8, 0, -178.5);
+      this.entityLastPosX = 2.8;
+      this.entityLastPosZ = -178.5;
       this.entityVisible = true;
       this.entity.group.visible = true;
       this.entityMode = 'rush';
@@ -5323,12 +5499,18 @@ export class HorrorEngine {
     this.entityChaseActive = false;
     this.chaseIntroTimer = 0;
     this.entityTimer = 0;
+    this.clearActiveScareState();
     this.pendingBreakerScare = false;
     this.safeRoomPhase = 'idle';
     this.safeRoomTimer = 0;
     this.safeRoomDoorImpactFired = false;
     this.tunnelAmbushActive = false;
+    this.tunnelAmbushLurking = false;
+    this.entityStalkerActive = false;
     this.entityStunTimer = 0;
+    this.entityAlertState = 'hunting';
+    this.entityMemoryTimer = 0;
+    this.entityStuckTimer = 0;
     this.steamCloudTimer = 0;
     this.elevatorWaitTimer = 0;
     this.elevatorCutsceneTimer = 0;
@@ -5431,8 +5613,8 @@ export class HorrorEngine {
   // Event Handlers
   // =========================================================================
   private onResize(): void {
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
+    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.fov = w / h < 0.85 ? 86 : 72;
     this.camera.updateProjectionMatrix();
@@ -5444,6 +5626,7 @@ export class HorrorEngine {
   }
 
   private onKeyDown(e: KeyboardEvent): void {
+    this.audio.unlock();
     if (
       this.touchMode &&
       (e.code === 'KeyW' ||
@@ -5654,7 +5837,13 @@ export class HorrorEngine {
     this.vhsGlitch = 0.85;
     this.cameraShake = 0.35;
 
+    this.clearActiveScareState();
+    this.tunnelAmbushActive = false;
+    this.tunnelAmbushLurking = false;
+    this.entityStalkerActive = false;
     this.entity.group.position.set(3.8, 0, -47.8);
+    this.entityLastPosX = 3.8;
+    this.entityLastPosZ = -47.8;
     this.entityVisible = true;
     this.entity.group.visible = true;
     this.entityMode = 'rush';
@@ -5824,7 +6013,18 @@ export class HorrorEngine {
     // Spawn Active Hunting Entity (Saeki) clearly visible at the North entrance of Command Room
     const spawnX = this.playerPos.x >= 0 ? -2.2 : 2.2;
     const spawnZ = -179.0;
+    this.clearActiveScareState();
+    this.tunnelAmbushActive = false;
+    this.tunnelAmbushLurking = false;
+    this.entityStalkerActive = false;
     this.entity.group.position.set(spawnX, 0, spawnZ);
+    this.entityLastPosX = spawnX;
+    this.entityLastPosZ = spawnZ;
+    this.entityLastKnownX = this.playerPos.x;
+    this.entityLastKnownZ = this.playerPos.z;
+    this.entityAlertState = 'hunting';
+    this.entityMemoryTimer = 0;
+    this.entityStuckTimer = 0;
     this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
     this.entityVisible = true;
     this.entity.group.visible = true;
@@ -5943,8 +6143,336 @@ export class HorrorEngine {
   }
 
   // =========================================================================
-  // Scare Director & Collision Helpers
+  // Scare Director, Sight-Gated Vanish & Smart Pursuer AI
   // =========================================================================
+  private clearActiveScareState(): void {
+    this.scareAwaitSight = false;
+    this.scareOnSeen = null;
+    this.scareBoundsCheck = null;
+  }
+
+  private armSightVanishScare(opts: {
+    vanishAfter: number;
+    minDot?: number;
+    maxDist?: number;
+    requireLOS?: boolean;
+    onSeen?: () => void;
+    boundsCheck?: () => boolean;
+  }): void {
+    this.scareAwaitSight = true;
+    this.entityTimer = opts.vanishAfter;
+    this.scareMinDot = opts.minDot ?? 0.6;
+    this.scareMaxDist = opts.maxDist ?? 22;
+    this.scareRequireLOS = opts.requireLOS ?? true;
+    this.scareOnSeen = opts.onSeen ?? null;
+    this.scareBoundsCheck = opts.boundsCheck ?? null;
+  }
+
+  private segmentIntersectsAABB2D(
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+  ): boolean {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    let tmin = 0;
+    let tmax = 1;
+
+    if (Math.abs(dx) < 1e-6) {
+      if (x1 < minX || x1 > maxX) return false;
+    } else {
+      const invD = 1 / dx;
+      let t1 = (minX - x1) * invD;
+      let t2 = (maxX - x1) * invD;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return false;
+    }
+
+    if (Math.abs(dz) < 1e-6) {
+      if (z1 < minZ || z1 > maxZ) return false;
+    } else {
+      const invD = 1 / dz;
+      let t1 = (minZ - z1) * invD;
+      let t2 = (maxZ - z1) * invD;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      tmin = Math.max(tmin, t1);
+      tmax = Math.min(tmax, t2);
+      if (tmin > tmax) return false;
+    }
+    return tmax >= tmin;
+  }
+
+  private hasPathClear(
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    radius = 0.28,
+  ): boolean {
+    for (const box of this.world.colliders) {
+      if (!box.active) continue;
+      if (
+        this.segmentIntersectsAABB2D(
+          x1,
+          z1,
+          x2,
+          z2,
+          box.minX - radius,
+          box.maxX + radius,
+          box.minZ - radius,
+          box.maxZ + radius,
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private hasVisualLineOfSight(x1: number, z1: number, x2: number, z2: number): boolean {
+    for (const box of this.world.colliders) {
+      if (!box.active) continue;
+      const id = box.id;
+      // Waist-high props (console, crates, benches, desks) do not block eye-level vision
+      if (
+        id &&
+        (id.includes('console') ||
+          id.includes('crate') ||
+          id.includes('desk') ||
+          id.includes('bench') ||
+          id.includes('table') ||
+          id.includes('turbine'))
+      ) {
+        continue;
+      }
+      if (
+        this.segmentIntersectsAABB2D(
+          x1,
+          z1,
+          x2,
+          z2,
+          box.minX,
+          box.maxX,
+          box.minZ,
+          box.maxZ,
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private isEntityInView(
+    minDot = 0.6,
+    maxDist = 22,
+    requireLOS = true,
+  ): boolean {
+    if (!this.entityVisible) return false;
+    const ex = this.entity.group.position.x;
+    const ez = this.entity.group.position.z;
+    const dx = ex - this.playerPos.x;
+    const dy = 1.42 - this.playerPos.y;
+    const dz = ez - this.playerPos.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist > maxDist || dist < 0.05) return false;
+
+    const dot =
+      (_forward.x * dx + _forward.y * dy + _forward.z * dz) / dist;
+    if (dot < minDot) return false;
+
+    if (
+      requireLOS &&
+      !this.hasVisualLineOfSight(this.playerPos.x, this.playerPos.z, ex, ez)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private findSector5NavTarget(
+    ex: number,
+    ez: number,
+    gx: number,
+    gz: number,
+  ): { x: number; z: number } {
+    const nCount = SECTOR5_NAV_NODES.length;
+    let startIdx = 0;
+    let bestStartScore = Infinity;
+    let fallbackStart = 0;
+    let bestFallbackStart = Infinity;
+
+    let goalIdx = 0;
+    let bestGoalScore = Infinity;
+    let fallbackGoal = 0;
+    let bestFallbackGoal = Infinity;
+
+    for (let i = 0; i < nCount; i++) {
+      const n = SECTOR5_NAV_NODES[i];
+      const sd = Math.hypot(n.x - ex, n.z - ez);
+      if (sd < bestFallbackStart) {
+        bestFallbackStart = sd;
+        fallbackStart = i;
+      }
+      if (sd < bestStartScore && this.hasPathClear(ex, ez, n.x, n.z, 0.24)) {
+        bestStartScore = sd;
+        startIdx = i;
+      }
+
+      const gd = Math.hypot(n.x - gx, n.z - gz);
+      if (gd < bestFallbackGoal) {
+        bestFallbackGoal = gd;
+        fallbackGoal = i;
+      }
+      if (gd < bestGoalScore && this.hasPathClear(gx, gz, n.x, n.z, 0.24)) {
+        bestGoalScore = gd;
+        goalIdx = i;
+      }
+    }
+
+    if (bestStartScore === Infinity) startIdx = fallbackStart;
+    if (bestGoalScore === Infinity) goalIdx = fallbackGoal;
+    if (startIdx === goalIdx) return { x: gx, z: gz };
+
+    const visited = new Uint8Array(nCount);
+    const parent = new Int8Array(nCount).fill(-1);
+    const queue = new Int8Array(nCount);
+    let head = 0;
+    let tail = 0;
+
+    queue[tail++] = startIdx;
+    visited[startIdx] = 1;
+
+    let found = false;
+    while (head < tail) {
+      const cur = queue[head++];
+      if (cur === goalIdx) {
+        found = true;
+        break;
+      }
+      const neighbors = SECTOR5_NAV_EDGES[cur];
+      for (let k = 0; k < neighbors.length; k++) {
+        const nxt = neighbors[k];
+        if (visited[nxt]) continue;
+        // Respect dynamic gates
+        if (
+          ((cur === 11 && nxt === 12) || (cur === 12 && nxt === 11)) &&
+          this.world.shutter4.collider.active
+        ) {
+          continue;
+        }
+        if (
+          ((cur === 14 && nxt === 15) || (cur === 15 && nxt === 14)) &&
+          this.world.escapeGate.collider.active
+        ) {
+          continue;
+        }
+        visited[nxt] = 1;
+        parent[nxt] = cur;
+        queue[tail++] = nxt;
+      }
+    }
+
+    if (!found) return { x: gx, z: gz };
+
+    // Reconstruct path from start -> goal
+    const path: number[] = [];
+    let crawl: number = goalIdx;
+    while (crawl !== -1 && crawl !== startIdx) {
+      path.push(crawl);
+      crawl = parent[crawl];
+    }
+    if (path.length === 0) return { x: gx, z: gz };
+    path.reverse();
+
+    // Corner-cutting: skip first node if second node (or goal) is directly clear
+    if (path.length >= 2) {
+      const second = SECTOR5_NAV_NODES[path[1]];
+      if (this.hasPathClear(ex, ez, second.x, second.z, 0.30)) {
+        return second;
+      }
+    }
+    return SECTOR5_NAV_NODES[path[0]];
+  }
+
+  private steerEntityToward(tx: number, tz: number, speed: number, dt: number): void {
+    const ex = this.entity.group.position.x;
+    const ez = this.entity.group.position.z;
+    const distToTarget = Math.hypot(tx - ex, tz - ez);
+    if (distToTarget < 0.02) return;
+
+    const baseAngle = Math.atan2(tz - ez, tx - ex);
+    const s = this.entityWhiskerSign;
+    const offsets = [0, 0.52 * s, -0.52 * s, 1.02 * s, -1.02 * s, 1.48 * s, -1.48 * s];
+    const probeDist = Math.min(0.85, Math.max(0.35, distToTarget));
+
+    let chosenAngle = baseAngle;
+    let foundClear = false;
+    for (let i = 0; i < offsets.length; i++) {
+      const a = baseAngle + offsets[i];
+      const px = ex + Math.cos(a) * probeDist;
+      const pz = ez + Math.sin(a) * probeDist;
+      if (this.hasPathClear(ex, ez, px, pz, 0.28)) {
+        chosenAngle = a;
+        foundClear = true;
+        break;
+      }
+    }
+    if (!foundClear) {
+      for (let i = 0; i < offsets.length; i++) {
+        const a = baseAngle + offsets[i];
+        const px = ex + Math.cos(a) * 0.38;
+        const pz = ez + Math.sin(a) * 0.38;
+        if (this.hasPathClear(ex, ez, px, pz, 0.24)) {
+          chosenAngle = a;
+          break;
+        }
+      }
+    }
+
+    this.moveEntityWithCollision(
+      Math.cos(chosenAngle) * speed * dt,
+      Math.sin(chosenAngle) * speed * dt,
+    );
+
+    const nx = this.entity.group.position.x;
+    const nz = this.entity.group.position.z;
+    const moved = Math.hypot(nx - this.entityLastPosX, nz - this.entityLastPosZ);
+    this.entityLastPosX = nx;
+    this.entityLastPosZ = nz;
+
+    if (moved < speed * dt * 0.22) {
+      this.entityStuckTimer += dt;
+      if (this.entityStuckTimer > 0.26) {
+        this.entityWhiskerSign *= -1;
+        this.entityStuckTimer = 0;
+      }
+    } else {
+      this.entityStuckTimer = 0;
+    }
+
+    this.entity.group.lookAt(
+      nx + Math.cos(chosenAngle) * 2.0,
+      0,
+      nz + Math.sin(chosenAngle) * 2.0,
+    );
+  }
+
   private updateScareDirector(dt: number): void {
     this.camera.getWorldDirection(_forward);
 
@@ -5985,7 +6513,7 @@ export class HorrorEngine {
       );
     }
 
-    // Scare 1: Distant figure under flickering lamp on Sector 1 platform
+    // Scare 1: Distant figure under flickering lamp on Sector 1 platform (vanishes after 1.05s in view)
     if (!this.triggeredScares.has('s1_shadow') && this.playerPos.z < 0) {
       this.triggeredScares.add('s1_shadow');
       this.entity.group.position.set(-0.2, 0, -23.5);
@@ -5993,56 +6521,62 @@ export class HorrorEngine {
       this.entityVisible = true;
       this.entity.group.visible = true;
       this.entityMode = 'idle';
-      this.entityTimer = 99;
+      this.armSightVanishScare({
+        vanishAfter: 1.05,
+        minDot: 0.72,
+        maxDist: 23,
+        requireLOS: true,
+        boundsCheck: () => this.playerPos.z > -30.5,
+        onSeen: () => {
+          this.triggeredScares.add('s1_shadow_vanish');
+          this.vhsGlitch = 0.72;
+          this.audio.playGlitchBurst(0.28, 0.38);
+          this.scareCount += 1;
+        },
+      });
     }
 
-    if (
-      this.triggeredScares.has('s1_shadow') &&
-      !this.triggeredScares.has('s1_shadow_vanish') &&
-      this.entityVisible &&
-      !this.entityChaseActive
-    ) {
-      const dist = this.playerPos.distanceTo(this.entity.group.position);
-      _vec3A.subVectors(this.entity.group.position, this.playerPos).normalize();
-      if (dist < 13.5 || (dist < 22 && _forward.dot(_vec3A) > 0.88)) {
-        this.triggeredScares.add('s1_shadow_vanish');
-        this.vhsGlitch = 0.72;
-        this.audio.playGlitchBurst(0.28, 0.38);
-        this.scareCount += 1;
-        this.entityTimer = 0.14;
-      }
-    }
-
-    // Scare 2: Look-Behind lunge after pulling breaker inside West Wing
+    // Scare 2: Look-Behind lunge after pulling breaker inside West Wing (vanishes after 0.90s in view)
     if (this.pendingBreakerScare && !this.triggeredScares.has('s2_breaker_turn')) {
       _vec3A.set(-6.0, PLAYER_EYE_HEIGHT, -19.0).sub(this.playerPos).normalize();
       if (
-        _forward.dot(_vec3A) > 0.62 ||
+        _forward.dot(_vec3A) > 0.50 ||
         this.playerPos.x > -7.2 ||
         this.playerPos.z > -16.8
       ) {
         this.pendingBreakerScare = false;
         this.triggeredScares.add('s2_breaker_turn');
         if (this.playerPos.z > -17.2) {
-          this.entity.group.position.set(-9.4, 0, -14.8);
+          this.entity.group.position.set(-7.8, 0, -12.0);
+        } else if (this.playerPos.x > -4.6) {
+          this.entity.group.position.set(-9.5, 0, -19.0);
         } else {
-          this.entity.group.position.set(-5.8, 0, -19.0);
+          this.entity.group.position.set(-2.8, 0, -19.0);
         }
         this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
         this.entityVisible = true;
         this.entity.group.visible = true;
-        this.entityMode = 'rush';
-        this.entityTimer = 0.58;
-        this.vhsGlitch = 1.0;
-        this.cameraShake = 0.45;
-        this.flashColor = 'white';
-        this.flashStrength = 0.7;
-        this.audio.playJumpScare('medium');
-        this.scareCount += 1;
+        this.entityMode = 'idle';
+        this.armSightVanishScare({
+          vanishAfter: 0.9,
+          minDot: 0.56,
+          maxDist: 14,
+          requireLOS: true,
+          boundsCheck: () => this.playerPos.z > -29 && this.playerPos.x < 1.5,
+          onSeen: () => {
+            this.entityMode = 'rush';
+            this.vhsGlitch = 1.0;
+            this.cameraShake = 0.45;
+            this.flashColor = 'white';
+            this.flashStrength = 0.7;
+            this.audio.playJumpScare('medium');
+            this.scareCount += 1;
+          },
+        });
       }
     }
 
-    // Branch Scare A: East Service Catwalk train window peek
+    // Branch Scare A: East Service Catwalk train window peek (vanishes 1.25s after seen through glass!)
     if (
       !this.triggeredScares.has('s2_window_peek') &&
       this.playerPos.x > 1.75 &&
@@ -6055,14 +6589,23 @@ export class HorrorEngine {
       this.entityVisible = true;
       this.entity.group.visible = true;
       this.entityMode = 'window_bang';
-      this.entityTimer = 1.05;
-      this.vhsGlitch = 0.78;
-      this.audio.playGlitchBurst(0.32, 0.36);
-      this.scareCount += 1;
-      this.showSubtitle('廃車両の窓ガラス越しに誰かが貼り付いている……！', 3.2);
+      this.audio.playFootstep(false, false, true);
+      this.armSightVanishScare({
+        vanishAfter: 1.25,
+        minDot: 0.54,
+        maxDist: 12,
+        requireLOS: false, // Seen directly through the train carriage glass window
+        boundsCheck: () => this.playerPos.z < -36 && this.playerPos.z > -54,
+        onSeen: () => {
+          this.vhsGlitch = 0.78;
+          this.audio.playGlitchBurst(0.32, 0.36);
+          this.scareCount += 1;
+          this.showSubtitle('廃車両の窓ガラス越しに誰かが貼り付いている……！', 3.2);
+        },
+      });
     }
 
-    // Scare 3: Station Office High-Speed Ambush -> Door Slam -> Stalk Glass -> Walk Away
+    // Scare 3: Station Office High-Speed Ambush -> Door Slam -> Smart Glass Stalker -> Walk Away
     if (this.safeRoomPhase === 'rushing_in') {
       this.safeRoomTimer += dt;
       const ex = this.entity.group.position.x;
@@ -6078,16 +6621,12 @@ export class HorrorEngine {
         tz = -57.2;
       }
 
-      _vec3A.set(tx - ex, 0, tz - ez);
-      const stepDist = _vec3A.length();
+      const stepDist = Math.hypot(tx - ex, tz - ez);
       const playerDist = Math.hypot(this.playerPos.x - ex, this.playerPos.z - ez);
 
       if (stepDist > 0.01) {
-        _vec3A.normalize();
         const rushSpeed = 5.6;
-        this.entity.group.position.x += _vec3A.x * rushSpeed * dt;
-        this.entity.group.position.z += _vec3A.z * rushSpeed * dt;
-        this.entity.group.lookAt(tx, 0, tz);
+        this.steerEntityToward(tx, tz, rushSpeed, dt);
         this.entityMode = 'rush';
 
         this.entityFootstepAccum += dt * 7.2;
@@ -6135,21 +6674,24 @@ export class HorrorEngine {
         this.safeRoomTimer -= dt;
         if (this.safeRoomTimer <= 0) {
           this.safeRoomPhase = 'stalking_glass';
-          this.safeRoomTimer = 2.0;
+          this.safeRoomTimer = 2.4;
           this.showSubtitle('監視ガラスの外側へ回り込んでいる……息を潜めろ！', 2.8);
         }
       }
     } else if (this.safeRoomPhase === 'stalking_glass') {
       const ex = this.entity.group.position.x;
       const ez = this.entity.group.position.z;
+      // Intelligently mirror player's X along the outside observation glass!
       const gx = 0.45;
-      const gz = ez > -57.45 && ex < 0.1 ? -57.25 : -63.5;
+      const gz = ez > -57.45 && ex < 0.1
+        ? -57.25
+        : THREE.MathUtils.clamp(this.playerPos.z, -65.0, -59.5);
 
       _vec3A.set(gx - ex, 0, gz - ez);
       const distG = _vec3A.length();
       if (distG > 0.18) {
         _vec3A.normalize();
-        const stalkSpeed = 4.4;
+        const stalkSpeed = 4.2;
         this.entity.group.position.x += _vec3A.x * stalkSpeed * dt;
         this.entity.group.position.z += _vec3A.z * stalkSpeed * dt;
         this.entityMode = 'stalk';
@@ -6205,12 +6747,12 @@ export class HorrorEngine {
       }
     }
 
-    // Branch Scare B: West Maintenance Pipe Gallery shadow
+    // Branch Scare B: West Maintenance Pipe Gallery shadow (vanishes 1.15s after entering view)
     if (
       !this.triggeredScares.has('s3_gallery_peek') &&
       this.playerPos.x < -3.0 &&
       this.playerPos.z < -97.0 &&
-      this.playerPos.z > -109.0
+      this.playerPos.z > -105.5
     ) {
       this.triggeredScares.add('s3_gallery_peek');
       this.entity.group.position.set(-4.9, 0, -108.5);
@@ -6218,15 +6760,23 @@ export class HorrorEngine {
       this.entityVisible = true;
       this.entity.group.visible = true;
       this.entityMode = 'idle';
-      this.entityTimer = 0.85;
-      this.vhsGlitch = 0.85;
-      this.cameraShake = 0.3;
-      this.audio.playJumpScare('medium');
-      this.scareCount += 1;
-      this.showSubtitle('保守配管の奥にも佐伯の影が待ち構えている！', 3.0);
+      this.armSightVanishScare({
+        vanishAfter: 1.15,
+        minDot: 0.60,
+        maxDist: 18,
+        requireLOS: true,
+        boundsCheck: () => this.playerPos.z > -118 && this.playerPos.z < -90,
+        onSeen: () => {
+          this.vhsGlitch = 0.85;
+          this.cameraShake = 0.3;
+          this.audio.playJumpScare('medium');
+          this.scareCount += 1;
+          this.showSubtitle('保守配管の奥にも佐伯の影が待ち構えている！', 3.0);
+        },
+      });
     }
 
-    // Scare 4: Flooded Tunnel Rear Ambush (main flooded corridor only)
+    // Scare 4: Flooded Tunnel Rear Ambush — sprints up behind you, lurks right behind your neck until you turn to see it!
     if (
       !this.triggeredScares.has('s4_tunnel_ambush') &&
       this.playerPos.x > -2.5 &&
@@ -6234,44 +6784,85 @@ export class HorrorEngine {
     ) {
       this.triggeredScares.add('s4_tunnel_ambush');
       this.tunnelAmbushActive = true;
+      this.tunnelAmbushLurking = false;
       this.tunnelAmbushZ = this.playerPos.z + 9.5;
       this.entity.group.position.set(this.playerPos.x * 0.5, 0, this.tunnelAmbushZ);
       this.entityVisible = true;
       this.entity.group.visible = true;
       this.entityMode = 'rush';
-      this.entityTimer = 6.0;
+      this.clearActiveScareState();
+      this.entityTimer = 14.0;
     }
 
     if (this.tunnelAmbushActive) {
-      this.tunnelAmbushZ -= dt * 5.8;
-      this.entity.group.position.set(
-        THREE.MathUtils.lerp(this.entity.group.position.x, this.playerPos.x, dt * 4),
-        0,
-        this.tunnelAmbushZ,
-      );
-      this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
-
-      this.entityFootstepAccum += dt * 5.8;
-      if (this.entityFootstepAccum > 0.72) {
-        this.entityFootstepAccum = 0;
-        this.audio.playFootstep(true, true, true);
-      }
-
-      const dist = this.playerPos.distanceTo(this.entity.group.position);
-      _vec3A.subVectors(this.entity.group.position, this.playerPos).normalize();
-      if ((_forward.dot(_vec3A) > 0.62 && dist < 6.5) || dist < 1.95) {
+      if (this.playerPos.z < -118) {
+        // Player left tunnel entirely without looking back -> clean up silently
         this.tunnelAmbushActive = false;
-        this.vhsGlitch = 1.1;
-        this.cameraShake = 0.6;
-        this.flashColor = 'white';
-        this.flashStrength = 0.8;
-        this.audio.playJumpScare('extreme');
-        this.scareCount += 1;
-        this.entityTimer = 0.35;
+        this.tunnelAmbushLurking = false;
+        this.entityVisible = false;
+        this.entity.group.visible = false;
+      } else {
+        const dist = this.playerPos.distanceTo(this.entity.group.position);
+        const seenInView = this.isEntityInView(0.54, 7.8, true);
+
+        if (!this.tunnelAmbushLurking) {
+          // Sprint up behind player, holding ~1.85m behind if not yet looked at
+          const targetZ = Math.max(this.playerPos.z + 1.85, this.tunnelAmbushZ - dt * 5.8);
+          this.tunnelAmbushZ = targetZ;
+          this.entity.group.position.set(
+            THREE.MathUtils.lerp(this.entity.group.position.x, this.playerPos.x, dt * 4.5),
+            0,
+            this.tunnelAmbushZ,
+          );
+          this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
+
+          this.entityFootstepAccum += dt * 5.8;
+          if (this.entityFootstepAccum > 0.72) {
+            this.entityFootstepAccum = 0;
+            this.audio.playFootstep(true, true, true);
+          }
+
+          if (dist <= 2.25 && !seenInView) {
+            this.tunnelAmbushLurking = true;
+            this.entityMode = 'stalk';
+            this.audio.playGlitchBurst(0.22, 0.25);
+            this.showSubtitle('……真後ろの氷水に、誰かの荒い息遣いが張り付いている。', 2.8);
+          }
+        } else {
+          // Hold ground behind player (never backs away if player walks backward into it!)
+          const followZ = this.playerPos.z + 1.85;
+          if (followZ < this.tunnelAmbushZ) {
+            this.tunnelAmbushZ = THREE.MathUtils.lerp(
+              this.tunnelAmbushZ,
+              followZ,
+              dt * 4.5,
+            );
+          }
+          this.entity.group.position.set(
+            THREE.MathUtils.lerp(this.entity.group.position.x, this.playerPos.x, dt * 3.5),
+            0,
+            this.tunnelAmbushZ,
+          );
+          this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
+        }
+
+        if (seenInView) {
+          this.tunnelAmbushActive = false;
+          this.tunnelAmbushLurking = false;
+          this.entityMode = 'jumpscare';
+          this.vhsGlitch = 1.1;
+          this.cameraShake = 0.6;
+          this.flashColor = 'white';
+          this.flashStrength = 0.8;
+          this.audio.playJumpScare('extreme');
+          this.scareCount += 1;
+          this.clearActiveScareState();
+          this.entityTimer = 0.85; // Stays 0.85s visible after player sees it!
+        }
       }
     }
 
-    // Sector 4 Scare A: West Borehole dead-end look-back shadow
+    // Sector 4 Scare A: West Borehole dead-end look-back shadow (vanishes 1.0s after seen!)
     if (
       !this.triggeredScares.has('s4_borehole_peek') &&
       this.playerPos.x < -12.4 &&
@@ -6284,52 +6875,80 @@ export class HorrorEngine {
       this.entityVisible = true;
       this.entity.group.visible = true;
       this.entityMode = 'idle';
-      this.entityTimer = 99;
+      this.armSightVanishScare({
+        vanishAfter: 1.0,
+        minDot: 0.58,
+        maxDist: 14,
+        requireLOS: true,
+        boundsCheck: () => this.playerPos.z > -138 && this.playerPos.z < -122,
+        onSeen: () => {
+          this.triggeredScares.add('s4_borehole_flash');
+          this.entityMode = 'rush';
+          this.vhsGlitch = 0.92;
+          this.cameraShake = 0.42;
+          this.flashColor = 'white';
+          this.flashStrength = 0.65;
+          this.audio.playJumpScare('medium');
+          this.scareCount += 1;
+          this.showSubtitle('試掘坑道の入口に佐伯が立っている！！', 3.0);
+        },
+      });
     }
 
-    if (
-      this.triggeredScares.has('s4_borehole_peek') &&
-      !this.triggeredScares.has('s4_borehole_flash') &&
-      this.entityVisible &&
-      !this.entityChaseActive
-    ) {
-      const dist = this.playerPos.distanceTo(this.entity.group.position);
-      _vec3A.subVectors(this.entity.group.position, this.playerPos).normalize();
-      if (_forward.dot(_vec3A) > 0.68 || dist < 4.8) {
-        this.triggeredScares.add('s4_borehole_flash');
-        this.entityMode = 'rush';
-        this.entityTimer = 0.48;
-        this.vhsGlitch = 0.92;
-        this.cameraShake = 0.42;
-        this.flashColor = 'white';
-        this.flashStrength = 0.65;
-        this.audio.playJumpScare('medium');
-        this.scareCount += 1;
-        this.showSubtitle('試掘坑道の入口に佐伯が立っている！！', 3.0);
-      }
-    }
-
-    // Sector 4 Scare B: South Excavation Passage shadow rush
+    // Sector 4 Scare B: Smart Excavation Stalker (creeps when unseen, reacts to flashlight, vanishes 1.2s after seen!)
     if (
       !this.triggeredScares.has('s4_passage_shadow') &&
-      this.playerPos.z < -160.5 &&
-      this.playerPos.z > -172.0
+      this.playerPos.z < -156.0 &&
+      this.playerPos.z > -168.0 &&
+      !this.entityChaseActive
     ) {
       this.triggeredScares.add('s4_passage_shadow');
-      this.entity.group.position.set(this.playerPos.x > 0 ? -1.3 : 1.3, 0, -173.0);
+      const sx = this.playerPos.x > 0 ? -1.15 : 1.15;
+      this.entity.group.position.set(sx, 0, -172.0);
+      this.entityLastPosX = sx;
+      this.entityLastPosZ = -172.0;
       this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
       this.entityVisible = true;
       this.entity.group.visible = true;
       this.entityMode = 'stalk';
-      this.entityTimer = 1.05;
-      this.vhsGlitch = 0.8;
-      this.cameraShake = 0.3;
-      this.audio.playGlitchBurst(0.35, 0.4);
-      this.scareCount += 1;
-      this.showSubtitle('連絡坑道の奥を巨大な影が横切った……！', 3.0);
+      this.entityStalkerActive = true;
+      this.armSightVanishScare({
+        vanishAfter: 1.2,
+        minDot: 0.58,
+        maxDist: 21,
+        requireLOS: true,
+        boundsCheck: () => this.playerPos.z > -176.5,
+        onSeen: () => {
+          this.entityStalkerActive = false;
+          this.entityMode = this.flashlightOn ? 'window_bang' : 'rush';
+          this.vhsGlitch = 0.85;
+          this.cameraShake = 0.32;
+          this.audio.playGlitchBurst(0.35, 0.4);
+          this.scareCount += 1;
+          this.showSubtitle(
+            this.flashlightOn
+              ? '連絡坑道の奥で佐伯が光を嫌うように身悶えしている……！'
+              : '暗闇に紛れて佐伯が目の前まで迫っていた！！',
+            3.0,
+          );
+        },
+      });
     }
 
-    // Active Chase in Sector 5 (holds briefly during 1s camera reveal, then pursues with duct routing!)
+    if (this.entityStalkerActive && this.entityVisible && !this.entityChaseActive) {
+      if (this.playerPos.z <= -176.5) {
+        this.entityStalkerActive = false;
+      } else {
+        // Silently creep closer while unobserved (keeps ~5.5m standoff)
+        const dist = this.playerPos.distanceTo(this.entity.group.position);
+        if (dist > 5.5) {
+          this.steerEntityToward(this.playerPos.x, this.playerPos.z, 2.2, dt);
+          this.entityMode = 'stalk';
+        }
+      }
+    }
+
+    // Active Smart Hunter AI in Sector 5 (NavGraph + Sensory Vision/Audio/Flashlight + Cutoff Prediction + Whisker Steering)
     if (this.entityChaseActive) {
       if (this.chaseIntroTimer > 0) {
         this.entity.group.lookAt(this.playerPos.x, 0, this.playerPos.z);
@@ -6341,48 +6960,106 @@ export class HorrorEngine {
           this.entityMode = 'rush';
         }
       } else {
-        let targetX = this.playerPos.x;
-        let targetZ = this.playerPos.z;
         const ex = this.entity.group.position.x;
         const ez = this.entity.group.position.z;
+        const px = this.playerPos.x;
+        const pz = this.playerPos.z;
+        const playerDist = Math.hypot(px - ex, pz - ez);
 
-        // Steer through shutter4 doorway if player entered the escape corridor
-        if (ez > -199.7 && this.playerPos.z < -200.0) {
-          targetX = 0;
-          targetZ = -200.8;
-        } else if (
-          this.world.escapeGate.collider.active &&
-          this.playerPos.z < -213.0 &&
-          ez > -213.5
-        ) {
-          // If isolation gate is closed, pursue player through the West Bypass Duct!
-          if (ex > -2.2) {
-            targetX = -3.1;
-            targetZ = -205.4;
+        // 1) Sensory Detection: Visual LOS + Flashlight Glow + Sprint/Walk Noise + Lift Alarm
+        const hasLOS = this.hasVisualLineOfSight(ex, ez, px, pz);
+        const sightRange = this.flashlightOn ? 25.0 : 10.5;
+        const heardSprint = this.playerSprinting && playerDist < 19.5;
+        const heardWalk = this.playerMoving && playerDist < 7.2;
+        const liftAlarm = this.world.elevator.waiting || this.world.elevator.arrived;
+        const detectedNow =
+          (hasLOS && playerDist <= sightRange) ||
+          heardSprint ||
+          heardWalk ||
+          liftAlarm ||
+          playerDist < 4.5;
+
+        // Check smart duct exit cutoff: player in West Duct while main isolation gate is open!
+        const playerInDuct = px < -2.2 && pz < -203.5 && pz > -218.5;
+        const canCutOffDuct =
+          playerInDuct &&
+          !this.world.escapeGate.collider.active &&
+          ex > -2.0 &&
+          ez > -213.5;
+
+        let goalX = px;
+        let goalZ = pz;
+        let moveSpeed = 4.25;
+
+        if (canCutOffDuct) {
+          // Anticipate duct exit & sprint down main hall to ambush south opening!
+          this.entityAlertState = 'intercepting';
+          goalX = -1.0;
+          goalZ = -216.6;
+          moveSpeed = 4.55;
+          this.entityMode = 'rush';
+        } else if (detectedNow) {
+          this.entityAlertState = 'hunting';
+          this.entityMemoryTimer = 0;
+
+          // Velocity-lead target when chasing in open space for smart corner cutting
+          const leadScale = hasLOS && playerDist > 3.2 ? 0.42 : 0.15;
+          const predX = px + this.playerVelX * leadScale;
+          const predZ = pz + this.playerVelZ * leadScale;
+          if (this.hasPathClear(px, pz, predX, predZ, 0.30)) {
+            this.entityLastKnownX = predX;
+            this.entityLastKnownZ = predZ;
           } else {
-            targetX = -3.1;
-            targetZ = -216.4;
+            this.entityLastKnownX = px;
+            this.entityLastKnownZ = pz;
           }
+
+          goalX = this.entityLastKnownX;
+          goalZ = this.entityLastKnownZ;
+          moveSpeed = liftAlarm
+            ? 4.52
+            : hasLOS
+              ? playerDist < 6.5
+                ? 4.48
+                : 4.28
+              : 4.05;
+          this.entityMode = 'rush';
+        } else {
+          // Player turned off flashlight, stayed quiet, and broke LOS -> investigate last known spot, then patrol escape route!
+          this.entityAlertState = 'investigating';
+          this.entityMemoryTimer += dt;
+
+          const distToLast = Math.hypot(this.entityLastKnownX - ex, this.entityLastKnownZ - ez);
+          if (distToLast < 1.25 || this.entityMemoryTimer > 3.2) {
+            // Predict escape direction toward shutter4 / corridor / lift
+            if (ez > -200 && !this.world.shutter4.collider.active) {
+              this.entityLastKnownX = 0;
+              this.entityLastKnownZ = -205.4;
+            } else {
+              this.entityLastKnownX = 0;
+              this.entityLastKnownZ = -224.0;
+            }
+            this.entityMemoryTimer = 0;
+          }
+          goalX = this.entityLastKnownX;
+          goalZ = this.entityLastKnownZ;
+          moveSpeed = 2.95;
+          this.entityMode = 'stalk';
         }
 
-        _vec3A.set(targetX - ex, 0, targetZ - ez);
-        const stepDist = _vec3A.length();
-        const playerDist = Math.hypot(this.playerPos.x - ex, this.playerPos.z - ez);
+        // 2) Pathfinding vs Direct Steering
+        const directClear = this.hasPathClear(ex, ez, goalX, goalZ, 0.30);
+        const navTarget = directClear
+          ? { x: goalX, z: goalZ }
+          : this.findSector5NavTarget(ex, ez, goalX, goalZ);
 
-        if (stepDist > 0.01) {
-          _vec3A.normalize();
-          const chaseSpeed = 3.95;
-          this.moveEntityWithCollision(
-            _vec3A.x * chaseSpeed * dt,
-            _vec3A.z * chaseSpeed * dt,
-          );
-          this.entity.group.lookAt(targetX, 0, targetZ);
+        this.steerEntityToward(navTarget.x, navTarget.z, moveSpeed, dt);
 
-          this.entityFootstepAccum += dt * chaseSpeed;
-          if (this.entityFootstepAccum > 0.85) {
-            this.entityFootstepAccum = 0;
-            this.audio.playFootstep(false, true, true);
-          }
+        const stepInterval = this.entityAlertState === 'investigating' ? 0.95 : 0.82;
+        this.entityFootstepAccum += dt * moveSpeed;
+        if (this.entityFootstepAccum > stepInterval) {
+          this.entityFootstepAccum = 0;
+          this.audio.playFootstep(false, this.entityMode === 'rush', true);
         }
 
         // Caught by entity -> Fatal Jump Scare!
@@ -6390,11 +7067,62 @@ export class HorrorEngine {
           this.triggerFatalJumpscare('最深部からの逃走中に異形（佐伯）に捕獲された');
         }
       }
-    } else if (this.entityVisible && this.entityTimer > 0) {
-      this.entityTimer -= dt;
-      if (this.entityTimer <= 0) {
-        this.entityVisible = false;
-        this.entity.group.visible = false;
+    } else if (
+      this.entityVisible &&
+      !this.tunnelAmbushActive &&
+      (this.safeRoomPhase === 'idle' || this.safeRoomPhase === 'done')
+    ) {
+      // Sight-Gated Vanish Logic: wait until apparition actually enters camera view before ticking down!
+      if (this.scareAwaitSight) {
+        if (this.scareBoundsCheck && !this.scareBoundsCheck()) {
+          this.entityVisible = false;
+          this.entity.group.visible = false;
+          this.entityStalkerActive = false;
+          this.clearActiveScareState();
+        } else if (
+          this.isEntityInView(this.scareMinDot, this.scareMaxDist, this.scareRequireLOS)
+        ) {
+          this.scareAwaitSight = false;
+          const cb = this.scareOnSeen;
+          this.scareOnSeen = null;
+          cb?.();
+        }
+      } else if (this.entityTimer > 0) {
+        this.entityTimer -= dt;
+        if (this.entityTimer <= 0) {
+          this.entityVisible = false;
+          this.entity.group.visible = false;
+          this.entityStalkerActive = false;
+          this.clearActiveScareState();
+        }
+      }
+    }
+
+    // Lethal contact check: touching visible Saeki from ANY direction (including walking backwards!) causes instant death
+    if (
+      this.entityVisible &&
+      this.phase === 'playing' &&
+      !this.world.elevator.closing &&
+      this.chaseIntroTimer <= 0 &&
+      (this.safeRoomPhase === 'idle' || this.safeRoomPhase === 'done')
+    ) {
+      const ex = this.entity.group.position.x;
+      const ez = this.entity.group.position.z;
+      const touchDist = Math.hypot(this.playerPos.x - ex, this.playerPos.z - ez);
+      if (
+        touchDist < 1.18 &&
+        this.hasPathClear(this.playerPos.x, this.playerPos.z, ex, ez, 0.04)
+      ) {
+        this.tunnelAmbushActive = false;
+        this.tunnelAmbushLurking = false;
+        this.entityStalkerActive = false;
+        this.clearActiveScareState();
+        this.triggerFatalJumpscare(
+          this.entityChaseActive
+            ? '最深部からの逃走中に異形（佐伯）に捕獲された'
+            : '暗闇の中で出現した佐伯に触れてしまい、即座に襲われた。',
+        );
+        return;
       }
     }
 
@@ -7016,6 +7744,8 @@ export class HorrorEngine {
       const speed = (wantsSprint ? SPRINT_SPEED : WALK_SPEED) * analogScale;
 
       if (moving) {
+        const prevX = this.playerPos.x;
+        const prevZ = this.playerPos.z;
         _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
         _right.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)).normalize();
         _vec3B
@@ -7026,6 +7756,10 @@ export class HorrorEngine {
           .multiplyScalar(speed * dt);
 
         this.moveWithCollision(_vec3B.x, _vec3B.z);
+        this.playerVelX = (this.playerPos.x - prevX) / Math.max(dt, 0.001);
+        this.playerVelZ = (this.playerPos.z - prevZ) / Math.max(dt, 0.001);
+        this.playerMoving = true;
+        this.playerSprinting = wantsSprint;
 
         // Head bob + Footsteps
         this.headBobPhase += dt * (wantsSprint ? 13.5 : 8.5);
@@ -7036,6 +7770,10 @@ export class HorrorEngine {
           this.audio.playFootstep(flooded, wantsSprint, false);
         }
       } else {
+        this.playerVelX = 0;
+        this.playerVelZ = 0;
+        this.playerMoving = false;
+        this.playerSprinting = false;
         this.headBobPhase = THREE.MathUtils.damp(this.headBobPhase, 0, 6, dt);
       }
     }
@@ -7212,9 +7950,12 @@ export class HorrorEngine {
 
   private updateVhsUniforms(glitchLevel: number): void {
     if (!this.vhsPass) return;
-    this.vhsPass.uniforms.uTime.value = this.elapsed;
-    this.vhsPass.uniforms.uGlitchIntensity.value = glitchLevel;
-    this.vhsPass.uniforms.uScareFlash.value = this.flashStrength;
+    const safeGlitch = Number.isFinite(glitchLevel) ? Math.max(0, glitchLevel) : 0;
+    const safeFlash = Number.isFinite(this.flashStrength) ? Math.max(0, this.flashStrength) : 0;
+    const wrappedTime = Number.isFinite(this.elapsed) ? this.elapsed % 120 : 0;
+    this.vhsPass.uniforms.uTime.value = wrappedTime;
+    this.vhsPass.uniforms.uGlitchIntensity.value = safeGlitch;
+    this.vhsPass.uniforms.uScareFlash.value = safeFlash;
     this.vhsPass.uniforms.uRedTint.value = this.finalTapeCollected ? 0.35 : 0.0;
     this.vhsPass.uniforms.uBrightness.value = this.brightness / 100;
   }
@@ -7276,6 +8017,7 @@ export class HorrorEngine {
     window.removeEventListener('touchstart', this.boundTouchStart);
     this.renderer.domElement.removeEventListener('mousedown', this.boundMouseDown);
     document.removeEventListener('pointerlockchange', this.boundPointerLockChange);
+    document.removeEventListener('visibilitychange', this.boundVisibilityChange);
     this.renderer.domElement.removeEventListener(
       'webglcontextlost',
       this.boundContextLost,
