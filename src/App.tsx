@@ -4963,11 +4963,11 @@ export class HorrorEngine {
     // Player Flashlight (primary high-contrast beam in deep darkness)
     this.flashlight = new THREE.SpotLight(
       0xfff8eb,
-      42.0,
-      44,
-      Math.PI / 4.2,
-      0.62,
-      1.02,
+      54.0,
+      48,
+      Math.PI / 3.95,
+      0.65,
+      0.96,
     );
     this.flashlight.castShadow = !this.isSoftwareGl;
     this.flashlight.shadow.mapSize.width = 768;
@@ -7847,7 +7847,7 @@ export class HorrorEngine {
       this.cameraFillLight.position.copy(this.camera.position);
       this.camera.getWorldDirection(_forward);
       this.flashlightTarget.position.copy(this.camera.position).add(_forward);
-      this.flashlight.intensity = 22.0;
+      this.flashlight.intensity = 26.0;
       this.audio.setTension(0.05, false);
       this.updateVhsUniforms(0.03);
       return;
@@ -8048,12 +8048,12 @@ export class HorrorEngine {
       this.safeRoomPhase === 'walking_away';
 
     if (this.world.elevator.closing) {
-      this.flashlight.intensity = 44.0;
+      this.flashlight.intensity = 56.0;
       this.cameraFillLight.color.setHex(0xffd6d6);
       this.cameraFillLight.intensity = 1.6;
       this.cameraFillLight.distance = 14.0;
     } else if (this.chaseIntroTimer > 0) {
-      this.flashlight.intensity = 44.0;
+      this.flashlight.intensity = 56.0;
     } else if (this.flashlightOn && this.battery > 0) {
       if (!inProtectedScript) {
         this.battery = Math.max(0, this.battery - dt * 1.85);
@@ -8085,7 +8085,7 @@ export class HorrorEngine {
           proximityTension > 0.45 && Math.sin(this.elapsed * 37) > 0.76
             ? 0.28
             : 1.0;
-        this.flashlight.intensity = 42.0 * scareFlicker * lowDip;
+        this.flashlight.intensity = 54.0 * scareFlicker * lowDip;
       } else {
         this.flashlightOn = false;
         this.flashlight.intensity = 0;
