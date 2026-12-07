@@ -188,11 +188,11 @@ export const VHSShader = {
       float b = texture2D(tDiffuse, clamp(sampleUv + dir * ca, 0.001, 0.999)).b;
       vec3 col = vec3(r, g, b);
 
-      // Deep horror shadows at 0%, restrained visibility boost up to +45% without black-floor washout
+      // Underground horror shadows at 0%, clear midtone readability without black-floor washout
       float posB = clamp(uBrightness, 0.0, 0.45);
       float negB = clamp(-uBrightness, 0.0, 0.30);
-      float gammaExp = 1.04 - posB * 0.30 + negB * 0.38;
-      float gain = clamp(0.95 + uBrightness * 0.72, 0.65, 1.28);
+      float gammaExp = 0.92 - posB * 0.22 + negB * 0.36;
+      float gain = clamp(1.06 + uBrightness * 0.70, 0.75, 1.40);
       col = pow(max(col, vec3(0.00001)), vec3(gammaExp)) * gain;
 
       // Subtle scanlines
@@ -213,8 +213,8 @@ export const VHSShader = {
 
       // CRT/lens vignette (stays atmospheric even at maximum brightness)
       float dist = distance(vUv, vec2(0.5));
-      float vig = smoothstep(0.42, 0.96, dist);
-      float vigStrength = clamp(0.38 - posB * 0.14 + negB * 0.14, 0.28, 0.48);
+      float vig = smoothstep(0.44, 0.98, dist);
+      float vigStrength = clamp(0.31 - posB * 0.11 + negB * 0.14, 0.22, 0.43);
       col *= (1.0 - vig * vigStrength);
 
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -3333,12 +3333,12 @@ export function buildSubwayWorld(
     bulb.updateMatrix();
     scene.add(bulb);
 
-    const effectiveIntensity = intensity * 0.72;
+    const effectiveIntensity = intensity * 1.15;
     const light = new THREE.PointLight(
       colorHex,
       effectiveIntensity,
-      distance + 1,
-      1.65,
+      distance + 2.5,
+      1.45,
     );
     light.position.set(x, y - 0.25, z);
     virtualLights.push({
@@ -4952,7 +4952,7 @@ export class HorrorEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = 1.22;
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -4961,23 +4961,23 @@ export class HorrorEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x030405);
-    this.scene.fog = new THREE.FogExp2(0x030405, 0.072);
+    this.scene.fog = new THREE.FogExp2(0x030405, 0.052);
 
-    // Oppressive underground darkness (flashlight genuinely required)
-    this.hemiLight = new THREE.HemisphereLight(0x202926, 0x050607, 0.075);
+    // Oppressive underground darkness (flashlight still strongly needed in unlit zones)
+    this.hemiLight = new THREE.HemisphereLight(0x303e3a, 0x0d1013, 0.125);
     this.scene.add(this.hemiLight);
 
     const initialFov = width / height < 0.85 ? 86 : 72;
     this.camera = new THREE.PerspectiveCamera(initialFov, width / height, 0.1, 42);
     this.camera.position.copy(this.playerPos);
 
-    // Minimal close-range bounce so pitch black stays dark beyond arm's reach
-    this.cameraFillLight = new THREE.PointLight(0xdbeafe, 0.09, 2.4, 1.6);
+    // Subtle close-range bounce so obstacles at arm's reach read without erasing darkness
+    this.cameraFillLight = new THREE.PointLight(0xdbeafe, 0.14, 3.0, 1.5);
     this.scene.add(this.cameraFillLight);
 
     // Fixed-size PointLight pool (evaluates only nearest 6 active lights with zero shader recompile)
     for (let i = 0; i < 6; i++) {
-      const pl = new THREE.PointLight(0xffffff, 0, 14, 1.65);
+      const pl = new THREE.PointLight(0xffffff, 0, 16, 1.45);
       this.scene.add(pl);
       this.lightPool.push(pl);
     }
@@ -4985,11 +4985,11 @@ export class HorrorEngine {
     // Player Flashlight (primary high-contrast beam in deep darkness)
     this.flashlight = new THREE.SpotLight(
       0xfff8eb,
-      54.0,
-      48,
-      Math.PI / 3.95,
-      0.65,
-      0.96,
+      72.0,
+      52,
+      Math.PI / 3.45,
+      0.68,
+      0.88,
     );
     this.flashlight.castShadow = !this.isSoftwareGl;
     this.flashlight.shadow.mapSize.width = 512;
@@ -5454,14 +5454,14 @@ export class HorrorEngine {
   private applyBrightness(): void {
     const b = this.brightness / 100;
     this.renderer.toneMappingExposure = THREE.MathUtils.clamp(
-      0.95 + b * 0.65,
-      0.68,
-      1.25,
+      1.22 + b * 0.75,
+      0.85,
+      1.56,
     );
     this.hemiLight.intensity = THREE.MathUtils.clamp(
-      0.075 + b * 0.16,
-      0.03,
-      0.145,
+      0.125 + b * 0.20,
+      0.05,
+      0.215,
     );
     if (this.vhsPass) {
       this.vhsPass.uniforms.uBrightness.value = b;
@@ -5473,14 +5473,14 @@ export class HorrorEngine {
     ) {
       this.cameraFillLight.color.setHex(0xdbeafe);
       this.cameraFillLight.intensity = THREE.MathUtils.clamp(
-        0.09 + b * 0.20,
-        0.03,
-        0.18,
+        0.14 + b * 0.24,
+        0.05,
+        0.25,
       );
       this.cameraFillLight.distance = THREE.MathUtils.clamp(
-        2.4 + b * 2.2,
-        1.6,
-        3.4,
+        3.0 + b * 1.8,
+        2.0,
+        3.9,
       );
     }
   }
@@ -7831,14 +7831,14 @@ export class HorrorEngine {
     // Train interior tube flicker
     if (camZ < -20 && camZ > -70) {
       const carFlicker = Math.sin(this.elapsed * 19) > 0.88 ? 0.32 : 1.0;
-      this.world.subwayCar.interiorLight.intensity = 2.0 * carFlicker;
-      this.world.subwayCar.tubeMat.emissiveIntensity = carFlicker > 0.5 ? 1.3 : 0.18;
+      this.world.subwayCar.interiorLight.intensity = 2.8 * carFlicker;
+      this.world.subwayCar.tubeMat.emissiveIntensity = carFlicker > 0.5 ? 1.45 : 0.22;
     }
 
     if (this.finalTapeCollected && this.phase === 'playing') {
       const sWave = 0.5 + 0.5 * Math.sin(this.elapsed * 6.5);
       this.world.sirenLights.forEach((l, idx) => {
-        l.intensity = (idx % 2 === 0 ? sWave : 1 - sWave) * 6.5;
+        l.intensity = (idx % 2 === 0 ? sWave : 1 - sWave) * 7.5;
       });
       this.sirenTimer -= dt;
       if (this.sirenTimer <= 0) {
@@ -7864,7 +7864,7 @@ export class HorrorEngine {
       this.cameraFillLight.position.copy(this.camera.position);
       this.camera.getWorldDirection(_forward);
       this.flashlightTarget.position.copy(this.camera.position).add(_forward);
-      this.flashlight.intensity = 26.0;
+      this.flashlight.intensity = 36.0;
       this.audio.setTension(0.05, false);
       this.updateVhsUniforms(0.03);
       return;
@@ -8065,12 +8065,12 @@ export class HorrorEngine {
       this.safeRoomPhase === 'walking_away';
 
     if (this.world.elevator.closing) {
-      this.flashlight.intensity = 56.0;
+      this.flashlight.intensity = 76.0;
       this.cameraFillLight.color.setHex(0xffd6d6);
-      this.cameraFillLight.intensity = 1.6;
-      this.cameraFillLight.distance = 14.0;
+      this.cameraFillLight.intensity = 1.8;
+      this.cameraFillLight.distance = 15.0;
     } else if (this.chaseIntroTimer > 0) {
-      this.flashlight.intensity = 56.0;
+      this.flashlight.intensity = 76.0;
     } else if (this.flashlightOn && this.battery > 0) {
       if (!inProtectedScript) {
         this.battery = Math.max(0, this.battery - dt * 1.85);
@@ -8102,7 +8102,7 @@ export class HorrorEngine {
           proximityTension > 0.45 && Math.sin(this.elapsed * 37) > 0.76
             ? 0.28
             : 1.0;
-        this.flashlight.intensity = 54.0 * scareFlicker * lowDip;
+        this.flashlight.intensity = 72.0 * scareFlicker * lowDip;
       } else {
         this.flashlightOn = false;
         this.flashlight.intensity = 0;
