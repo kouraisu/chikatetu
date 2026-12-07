@@ -2256,7 +2256,7 @@ export function createSubwayCar(
     roughness: 0.2,
     metalness: 0.92,
   });
-  const windowGlassMat = new THREE.MeshPhysicalMaterial({
+  const windowGlassMat = new THREE.MeshStandardMaterial({
     color: 0x73857e,
     roughness: 0.25,
     metalness: 0.05,
@@ -2592,7 +2592,7 @@ export function createOfficeSecurityDoor(
     roughness: 0.55,
     metalness: 0.25,
   });
-  const glassMat = new THREE.MeshPhysicalMaterial({
+  const glassMat = new THREE.MeshStandardMaterial({
     color: 0x7c938a,
     roughness: 0.22,
     metalness: 0.05,
@@ -3056,14 +3056,24 @@ export interface FlickerLight {
   bulbMat: THREE.MeshStandardMaterial;
   baseIntensity: number;
   seed: number;
+  origColorHex: number;
+  z: number;
   broken?: boolean;
   emergencyRed?: boolean;
+}
+
+export interface VirtualPointLight {
+  source: THREE.PointLight;
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface WorldHandles {
   colliders: ColliderBox[];
   interactables: InteractableObject[];
   flickerLights: FlickerLight[];
+  virtualLights: VirtualPointLight[];
   shutter1: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   door2: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   door3: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
@@ -3128,6 +3138,7 @@ export function buildSubwayWorld(
   const colliders: ColliderBox[] = [];
   const interactables: InteractableObject[] = [];
   const flickerLights: FlickerLight[] = [];
+  const virtualLights: VirtualPointLight[] = [];
   const sirenLights: THREE.PointLight[] = [];
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
@@ -3214,7 +3225,7 @@ export function buildSubwayWorld(
     }),
   );
   const glassMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x8ea49c,
       roughness: 0.16,
       metalness: 0.05,
@@ -3223,6 +3234,13 @@ export function buildSubwayWorld(
       depthWrite: false,
     }),
   );
+
+  // Shared static geometries for repeated fixtures/decals
+  const lampHousingGeo = track(new THREE.BoxGeometry(0.32, 0.09, 1.24));
+  const lampGuardGeo = track(new THREE.BoxGeometry(0.24, 0.08, 1.12));
+  const lampBulbGeo = track(new THREE.BoxGeometry(0.16, 0.045, 1.04));
+  const signPlaneGeo = track(new THREE.PlaneGeometry(2.4, 0.9));
+  const decalPlaneGeo = track(new THREE.PlaneGeometry(1, 1));
 
   const addBox = (
     x: number,
@@ -3270,18 +3288,12 @@ export function buildSubwayWorld(
     seed = Math.random() * 100,
     y = 3.52,
   ) => {
-    const housing = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.32, 0.09, 1.24)),
-      rustMat,
-    );
+    const housing = new THREE.Mesh(lampHousingGeo, rustMat);
     housing.position.set(x, y, z);
     scene.add(housing);
 
     // Wire guard frame around industrial tube
-    const guard = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.24, 0.08, 1.12)),
-      rustMat,
-    );
+    const guard = new THREE.Mesh(lampGuardGeo, rustMat);
     guard.position.set(x, y - 0.04, z);
     scene.add(guard);
 
@@ -3292,10 +3304,7 @@ export function buildSubwayWorld(
         emissiveIntensity: 1.25,
       }),
     );
-    const bulb = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.16, 0.045, 1.04)),
-      bulbMat,
-    );
+    const bulb = new THREE.Mesh(lampBulbGeo, bulbMat);
     bulb.position.set(x, y - 0.06, z);
     scene.add(bulb);
 
@@ -3307,13 +3316,20 @@ export function buildSubwayWorld(
       1.65,
     );
     light.position.set(x, y - 0.25, z);
-    scene.add(light);
+    virtualLights.push({
+      source: light,
+      x,
+      y: y - 0.25,
+      z,
+    });
 
     flickerLights.push({
       light,
       bulbMat,
       baseIntensity: effectiveIntensity,
       seed,
+      origColorHex: colorHex,
+      z,
     });
     return light;
   };
@@ -3329,7 +3345,7 @@ export function buildSubwayWorld(
   ) => {
     const tex = createSignageTexture(jp, sub, '#18201b', '#d4d9d0', accent, textures.all);
     const mat = trackMat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55 }));
-    const mesh = new THREE.Mesh(track(new THREE.PlaneGeometry(2.4, 0.9)), mat);
+    const mesh = new THREE.Mesh(signPlaneGeo, mat);
     mesh.position.set(x, y, z);
     mesh.rotation.y = rotY;
     scene.add(mesh);
@@ -3347,7 +3363,8 @@ export function buildSubwayWorld(
         polygonOffsetUnits: -1,
       }),
     );
-    const mesh = new THREE.Mesh(track(new THREE.PlaneGeometry(scale, scale)), mat);
+    const mesh = new THREE.Mesh(decalPlaneGeo, mat);
+    mesh.scale.set(scale, scale, 1);
     mesh.position.set(x, y, z);
     mesh.rotation.x = rotX;
     mesh.rotation.y = rotY;
@@ -3747,6 +3764,16 @@ export function buildSubwayWorld(
   );
   subwayCar.group.position.set(0, 0, -45);
   scene.add(subwayCar.group);
+  subwayCar.group.updateMatrixWorld(true);
+  const carLightWorldPos = new THREE.Vector3();
+  subwayCar.interiorLight.getWorldPosition(carLightWorldPos);
+  subwayCar.group.remove(subwayCar.interiorLight);
+  virtualLights.push({
+    source: subwayCar.interiorLight,
+    x: carLightWorldPos.x,
+    y: carLightWorldPos.y,
+    z: carLightWorldPos.z,
+  });
   // Train side & bench colliders (aisle x: -0.74 to +0.74; outer hull ±1.42)
   colliders.push({ minX: -1.42, maxX: -0.75, minZ: -52.0, maxZ: -38.0, active: true });
   colliders.push({ minX: 0.75, maxX: 1.42, minZ: -52.0, maxZ: -38.0, active: true });
@@ -3860,6 +3887,16 @@ export function buildSubwayWorld(
   desk.group.position.set(-3.4, 0, -64.2);
   desk.group.rotation.y = Math.PI / 2;
   scene.add(desk.group);
+  desk.group.updateMatrixWorld(true);
+  const deskLightWorldPos = new THREE.Vector3();
+  desk.lampLight.getWorldPosition(deskLightWorldPos);
+  desk.group.remove(desk.lampLight);
+  virtualLights.push({
+    source: desk.lampLight,
+    x: deskLightWorldPos.x,
+    y: deskLightWorldPos.y,
+    z: deskLightWorldPos.z,
+  });
   colliders.push({ minX: -3.85, maxX: -2.95, minZ: -65.05, maxZ: -63.35, active: true });
 
   const officeLamp = {
@@ -4364,7 +4401,7 @@ export function buildSubwayWorld(
   for (const sz of [-181, -195, -206, -218, -230]) {
     const sl = new THREE.PointLight(0xef4444, 0, 14, 1.6);
     sl.position.set(0, 3.3, sz);
-    scene.add(sl);
+    virtualLights.push({ source: sl, x: 0, y: 3.3, z: sz });
     sirenLights.push(sl);
   }
 
@@ -4555,7 +4592,7 @@ export function buildSubwayWorld(
   scene.add(elevatorBuilt.group);
   const elevatorLight = new THREE.PointLight(0x4ade80, 2.0, 8, 1.5);
   elevatorLight.position.set(0, 2.6, -235.7);
-  scene.add(elevatorLight);
+  virtualLights.push({ source: elevatorLight, x: 0, y: 2.6, z: -235.7 });
   colliders.push({ minX: -2.0, maxX: 2.0, minZ: -237.6, maxZ: -236.9, active: true });
   const elevatorDoorCollider: ColliderBox = {
     id: 'elevator_door_lock',
@@ -4596,6 +4633,7 @@ export function buildSubwayWorld(
     colliders,
     interactables,
     flickerLights,
+    virtualLights,
     shutter1,
     door2,
     door3,
@@ -4707,6 +4745,27 @@ export class HorrorEngine {
   private flashlightTarget: THREE.Object3D;
   private cameraFillLight: THREE.PointLight;
   private hemiLight: THREE.HemisphereLight;
+  private lightPool: THREE.PointLight[] = [];
+  private readonly lightPoolBestIdx = new Int32Array(10);
+  private readonly lightPoolBestDist = new Float32Array(10);
+  private lightsEmergencyRed = false;
+  private pausedRenderAccum = 0;
+
+  // Pre-allocated AI navgraph & whisker scratch buffers (zero GC per frame)
+  private readonly navVisited = new Uint8Array(SECTOR5_NAV_NODES.length);
+  private readonly navParent = new Int8Array(SECTOR5_NAV_NODES.length);
+  private readonly navQueue = new Int8Array(SECTOR5_NAV_NODES.length);
+  private readonly navPath: number[] = [];
+  private readonly whiskerOffsets = new Float32Array(7);
+  private navCacheTime = -1;
+  private navCacheEx = 0;
+  private navCacheEz = 0;
+  private navCacheGx = 0;
+  private navCacheGz = 0;
+  private navCacheShutterActive = true;
+  private navCacheGateActive = false;
+  private navCacheResultX = 0;
+  private navCacheResultZ = 0;
 
   private clock = new THREE.Clock();
   private elapsed = 0;
@@ -4865,11 +4924,11 @@ export class HorrorEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
     );
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -4894,6 +4953,13 @@ export class HorrorEngine {
     this.cameraFillLight = new THREE.PointLight(0xdbeafe, 0.09, 2.4, 1.6);
     this.scene.add(this.cameraFillLight);
 
+    // Fixed-size PointLight pool (evaluates only nearest 10 active lights with zero shader recompile)
+    for (let i = 0; i < 10; i++) {
+      const pl = new THREE.PointLight(0xffffff, 0, 14, 1.65);
+      this.scene.add(pl);
+      this.lightPool.push(pl);
+    }
+
     // Player Flashlight (primary high-contrast beam in deep darkness)
     this.flashlight = new THREE.SpotLight(
       0xfff8eb,
@@ -4904,8 +4970,8 @@ export class HorrorEngine {
       1.02,
     );
     this.flashlight.castShadow = !this.isSoftwareGl;
-    this.flashlight.shadow.mapSize.width = 1024;
-    this.flashlight.shadow.mapSize.height = 1024;
+    this.flashlight.shadow.mapSize.width = 768;
+    this.flashlight.shadow.mapSize.height = 768;
     this.flashlight.shadow.bias = -0.0005;
     this.flashlight.shadow.normalBias = 0.02;
     this.flashlightTarget = new THREE.Object3D();
@@ -5274,6 +5340,15 @@ export class HorrorEngine {
     this.entityAlertState = 'hunting';
     this.entityMemoryTimer = 0;
     this.entityStuckTimer = 0;
+    this.navCacheTime = -1;
+    if (!this.finalTapeCollected && this.lightsEmergencyRed) {
+      this.lightsEmergencyRed = false;
+      for (const fl of this.world.flickerLights) {
+        fl.light.color.setHex(fl.origColorHex);
+        fl.bulbMat.color.setHex(fl.origColorHex);
+        fl.bulbMat.emissive.setHex(fl.origColorHex);
+      }
+    }
     this.applyBrightness();
 
     if (this.finalTapeCollected) {
@@ -5511,6 +5586,15 @@ export class HorrorEngine {
     this.entityAlertState = 'hunting';
     this.entityMemoryTimer = 0;
     this.entityStuckTimer = 0;
+    this.navCacheTime = -1;
+    if (this.lightsEmergencyRed) {
+      this.lightsEmergencyRed = false;
+      for (const fl of this.world.flickerLights) {
+        fl.light.color.setHex(fl.origColorHex);
+        fl.bulbMat.color.setHex(fl.origColorHex);
+        fl.bulbMat.emissive.setHex(fl.origColorHex);
+      }
+    }
     this.steamCloudTimer = 0;
     this.elevatorWaitTimer = 0;
     this.elevatorCutsceneTimer = 0;
@@ -6224,8 +6308,13 @@ export class HorrorEngine {
     z2: number,
     radius = 0.28,
   ): boolean {
-    for (const box of this.world.colliders) {
+    const segMinZ = (z1 < z2 ? z1 : z2) - radius;
+    const segMaxZ = (z1 > z2 ? z1 : z2) + radius;
+    const colliders = this.world.colliders;
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
       if (!box.active) continue;
+      if (box.maxZ < segMinZ || box.minZ > segMaxZ) continue;
       if (
         this.segmentIntersectsAABB2D(
           x1,
@@ -6245,8 +6334,13 @@ export class HorrorEngine {
   }
 
   private hasVisualLineOfSight(x1: number, z1: number, x2: number, z2: number): boolean {
-    for (const box of this.world.colliders) {
+    const segMinZ = z1 < z2 ? z1 : z2;
+    const segMaxZ = z1 > z2 ? z1 : z2;
+    const colliders = this.world.colliders;
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
       if (!box.active) continue;
+      if (box.maxZ < segMinZ || box.minZ > segMaxZ) continue;
       const id = box.id;
       // Waist-high props (console, crates, benches, desks) do not block eye-level vision
       if (
@@ -6311,6 +6405,21 @@ export class HorrorEngine {
     gx: number,
     gz: number,
   ): { x: number; z: number } {
+    const shutterActive = this.world.shutter4.collider.active;
+    const gateActive = this.world.escapeGate.collider.active;
+    if (
+      this.navCacheTime >= 0 &&
+      this.elapsed - this.navCacheTime < 0.1 &&
+      this.navCacheShutterActive === shutterActive &&
+      this.navCacheGateActive === gateActive &&
+      Math.abs(ex - this.navCacheEx) < 0.9 &&
+      Math.abs(ez - this.navCacheEz) < 0.9 &&
+      Math.abs(gx - this.navCacheGx) < 1.1 &&
+      Math.abs(gz - this.navCacheGz) < 1.1
+    ) {
+      return { x: this.navCacheResultX, z: this.navCacheResultZ };
+    }
+
     const nCount = SECTOR5_NAV_NODES.length;
     let startIdx = 0;
     let bestStartScore = Infinity;
@@ -6347,67 +6456,86 @@ export class HorrorEngine {
 
     if (bestStartScore === Infinity) startIdx = fallbackStart;
     if (bestGoalScore === Infinity) goalIdx = fallbackGoal;
-    if (startIdx === goalIdx) return { x: gx, z: gz };
 
-    const visited = new Uint8Array(nCount);
-    const parent = new Int8Array(nCount).fill(-1);
-    const queue = new Int8Array(nCount);
-    let head = 0;
-    let tail = 0;
+    let resX = gx;
+    let resZ = gz;
+    if (startIdx !== goalIdx) {
+      const visited = this.navVisited;
+      const parent = this.navParent;
+      const queue = this.navQueue;
+      visited.fill(0);
+      parent.fill(-1);
+      let head = 0;
+      let tail = 0;
 
-    queue[tail++] = startIdx;
-    visited[startIdx] = 1;
+      queue[tail++] = startIdx;
+      visited[startIdx] = 1;
 
-    let found = false;
-    while (head < tail) {
-      const cur = queue[head++];
-      if (cur === goalIdx) {
-        found = true;
-        break;
-      }
-      const neighbors = SECTOR5_NAV_EDGES[cur];
-      for (let k = 0; k < neighbors.length; k++) {
-        const nxt = neighbors[k];
-        if (visited[nxt]) continue;
-        // Respect dynamic gates
-        if (
-          ((cur === 11 && nxt === 12) || (cur === 12 && nxt === 11)) &&
-          this.world.shutter4.collider.active
-        ) {
-          continue;
+      let found = false;
+      while (head < tail) {
+        const cur = queue[head++];
+        if (cur === goalIdx) {
+          found = true;
+          break;
         }
-        if (
-          ((cur === 14 && nxt === 15) || (cur === 15 && nxt === 14)) &&
-          this.world.escapeGate.collider.active
-        ) {
-          continue;
+        const neighbors = SECTOR5_NAV_EDGES[cur];
+        for (let k = 0; k < neighbors.length; k++) {
+          const nxt = neighbors[k];
+          if (visited[nxt]) continue;
+          // Respect dynamic gates
+          if (
+            ((cur === 11 && nxt === 12) || (cur === 12 && nxt === 11)) &&
+            shutterActive
+          ) {
+            continue;
+          }
+          if (
+            ((cur === 14 && nxt === 15) || (cur === 15 && nxt === 14)) &&
+            gateActive
+          ) {
+            continue;
+          }
+          visited[nxt] = 1;
+          parent[nxt] = cur;
+          queue[tail++] = nxt;
         }
-        visited[nxt] = 1;
-        parent[nxt] = cur;
-        queue[tail++] = nxt;
+      }
+
+      if (found) {
+        const path = this.navPath;
+        path.length = 0;
+        let crawl: number = goalIdx;
+        while (crawl !== -1 && crawl !== startIdx) {
+          path.push(crawl);
+          crawl = parent[crawl];
+        }
+        if (path.length > 0) {
+          path.reverse();
+          const first = SECTOR5_NAV_NODES[path[0]];
+          resX = first.x;
+          resZ = first.z;
+          // Corner-cutting: skip first node if second node is directly clear
+          if (path.length >= 2) {
+            const second = SECTOR5_NAV_NODES[path[1]];
+            if (this.hasPathClear(ex, ez, second.x, second.z, 0.3)) {
+              resX = second.x;
+              resZ = second.z;
+            }
+          }
+        }
       }
     }
 
-    if (!found) return { x: gx, z: gz };
-
-    // Reconstruct path from start -> goal
-    const path: number[] = [];
-    let crawl: number = goalIdx;
-    while (crawl !== -1 && crawl !== startIdx) {
-      path.push(crawl);
-      crawl = parent[crawl];
-    }
-    if (path.length === 0) return { x: gx, z: gz };
-    path.reverse();
-
-    // Corner-cutting: skip first node if second node (or goal) is directly clear
-    if (path.length >= 2) {
-      const second = SECTOR5_NAV_NODES[path[1]];
-      if (this.hasPathClear(ex, ez, second.x, second.z, 0.30)) {
-        return second;
-      }
-    }
-    return SECTOR5_NAV_NODES[path[0]];
+    this.navCacheTime = this.elapsed;
+    this.navCacheEx = ex;
+    this.navCacheEz = ez;
+    this.navCacheGx = gx;
+    this.navCacheGz = gz;
+    this.navCacheShutterActive = shutterActive;
+    this.navCacheGateActive = gateActive;
+    this.navCacheResultX = resX;
+    this.navCacheResultZ = resZ;
+    return { x: resX, z: resZ };
   }
 
   private steerEntityToward(tx: number, tz: number, speed: number, dt: number): void {
@@ -6418,12 +6546,19 @@ export class HorrorEngine {
 
     const baseAngle = Math.atan2(tz - ez, tx - ex);
     const s = this.entityWhiskerSign;
-    const offsets = [0, 0.52 * s, -0.52 * s, 1.02 * s, -1.02 * s, 1.48 * s, -1.48 * s];
+    const offsets = this.whiskerOffsets;
+    offsets[0] = 0;
+    offsets[1] = 0.52 * s;
+    offsets[2] = -0.52 * s;
+    offsets[3] = 1.02 * s;
+    offsets[4] = -1.02 * s;
+    offsets[5] = 1.48 * s;
+    offsets[6] = -1.48 * s;
     const probeDist = Math.min(0.85, Math.max(0.35, distToTarget));
 
     let chosenAngle = baseAngle;
     let foundClear = false;
-    for (let i = 0; i < offsets.length; i++) {
+    for (let i = 0; i < 7; i++) {
       const a = baseAngle + offsets[i];
       const px = ex + Math.cos(a) * probeDist;
       const pz = ez + Math.sin(a) * probeDist;
@@ -6434,7 +6569,7 @@ export class HorrorEngine {
       }
     }
     if (!foundClear) {
-      for (let i = 0; i < offsets.length; i++) {
+      for (let i = 0; i < 7; i++) {
         const a = baseAngle + offsets[i];
         const px = ex + Math.cos(a) * 0.38;
         const pz = ez + Math.sin(a) * 0.38;
@@ -7323,13 +7458,16 @@ export class HorrorEngine {
   }
 
   private moveWithCollision(dx: number, dz: number): void {
-    // Resolve X axis then Z axis for crisp wall sliding
+    // Resolve X axis then Z axis for crisp wall sliding (with Z early-out)
+    const colliders = this.world.colliders;
+    const pz0 = this.playerPos.z;
+    const minPZ = pz0 - PLAYER_RADIUS;
+    const maxPZ = pz0 + PLAYER_RADIUS;
     let nextX = this.playerPos.x + dx;
-    for (const box of this.world.colliders) {
-      if (!box.active) continue;
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      if (!box.active || box.maxZ <= minPZ || box.minZ >= maxPZ) continue;
       if (
-        this.playerPos.z + PLAYER_RADIUS > box.minZ &&
-        this.playerPos.z - PLAYER_RADIUS < box.maxZ &&
         nextX + PLAYER_RADIUS > box.minX &&
         nextX - PLAYER_RADIUS < box.maxX
       ) {
@@ -7339,12 +7477,13 @@ export class HorrorEngine {
     }
     this.playerPos.x = nextX;
 
-    let nextZ = this.playerPos.z + dz;
-    for (const box of this.world.colliders) {
-      if (!box.active) continue;
+    let nextZ = pz0 + dz;
+    const minPX = nextX - PLAYER_RADIUS;
+    const maxPX = nextX + PLAYER_RADIUS;
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      if (!box.active || box.maxX <= minPX || box.minX >= maxPX) continue;
       if (
-        this.playerPos.x + PLAYER_RADIUS > box.minX &&
-        this.playerPos.x - PLAYER_RADIUS < box.maxX &&
         nextZ + PLAYER_RADIUS > box.minZ &&
         nextZ - PLAYER_RADIUS < box.maxZ
       ) {
@@ -7357,13 +7496,15 @@ export class HorrorEngine {
 
   private moveEntityWithCollision(dx: number, dz: number): void {
     const r = 0.3;
+    const colliders = this.world.colliders;
     let nextX = this.entity.group.position.x + dx;
     const ez = this.entity.group.position.z;
-    for (const box of this.world.colliders) {
-      if (!box.active) continue;
+    const minEZ = ez - r;
+    const maxEZ = ez + r;
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      if (!box.active || box.maxZ <= minEZ || box.minZ >= maxEZ) continue;
       if (
-        ez + r > box.minZ &&
-        ez - r < box.maxZ &&
         nextX + r > box.minX &&
         nextX - r < box.maxX
       ) {
@@ -7374,11 +7515,12 @@ export class HorrorEngine {
     this.entity.group.position.x = nextX;
 
     let nextZ = ez + dz;
-    for (const box of this.world.colliders) {
-      if (!box.active) continue;
+    const minEX = nextX - r;
+    const maxEX = nextX + r;
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      if (!box.active || box.maxX <= minEX || box.minX >= maxEX) continue;
       if (
-        nextX + r > box.minX &&
-        nextX - r < box.maxX &&
         nextZ + r > box.minZ &&
         nextZ - r < box.maxZ
       ) {
@@ -7483,6 +7625,64 @@ export class HorrorEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private updateLightPool(): void {
+    const cx = this.camera.position.x;
+    const cy = this.camera.position.y;
+    const cz = this.camera.position.z;
+    const poolSize = this.lightPool.length;
+    const bestIdx = this.lightPoolBestIdx;
+    const bestDist = this.lightPoolBestDist;
+    let count = 0;
+    const maxRangeSq = 36 * 36;
+    const vLights = this.world.virtualLights;
+
+    for (let i = 0; i < vLights.length; i++) {
+      const vl = vLights[i];
+      if (vl.source.intensity <= 0.001) continue;
+      const dx = vl.x - cx;
+      const dy = vl.y - cy;
+      const dz = vl.z - cz;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq > maxRangeSq) continue;
+
+      if (count < poolSize) {
+        let pos = count;
+        while (pos > 0 && bestDist[pos - 1] > dSq) {
+          bestDist[pos] = bestDist[pos - 1];
+          bestIdx[pos] = bestIdx[pos - 1];
+          pos--;
+        }
+        bestDist[pos] = dSq;
+        bestIdx[pos] = i;
+        count++;
+      } else if (dSq < bestDist[poolSize - 1]) {
+        let pos = poolSize - 1;
+        while (pos > 0 && bestDist[pos - 1] > dSq) {
+          bestDist[pos] = bestDist[pos - 1];
+          bestIdx[pos] = bestIdx[pos - 1];
+          pos--;
+        }
+        bestDist[pos] = dSq;
+        bestIdx[pos] = i;
+      }
+    }
+
+    for (let p = 0; p < poolSize; p++) {
+      const target = this.lightPool[p];
+      if (p < count) {
+        const vl = vLights[bestIdx[p]];
+        const src = vl.source;
+        target.position.set(vl.x, vl.y, vl.z);
+        target.color.copy(src.color);
+        target.intensity = src.intensity;
+        target.distance = src.distance;
+        target.decay = src.decay;
+      } else {
+        target.intensity = 0;
+      }
+    }
+  }
+
   private tick = (): void => {
     if (this.disposed) return;
 
@@ -7492,7 +7692,22 @@ export class HorrorEngine {
 
     this.updateScene(dt);
 
-    if (!this.contextLost) {
+    const skipOpaqueOverlay =
+      this.phase === 'ending_story' || this.phase === 'ending';
+    let shouldRender = !this.contextLost && !skipOpaqueOverlay;
+    if (shouldRender && this.phase === 'paused') {
+      this.pausedRenderAccum += dt;
+      if (this.pausedRenderAccum < 0.1) {
+        shouldRender = false;
+      } else {
+        this.pausedRenderAccum = 0;
+      }
+    }
+
+    if (shouldRender) {
+      this.updateLightPool();
+      this.renderer.shadowMap.autoUpdate =
+        !this.isSoftwareGl && this.flashlight.intensity > 0.001;
       if (this.composer && !this.isSoftwareGl) {
         this.composer.render();
       } else {
@@ -7552,22 +7767,40 @@ export class HorrorEngine {
       }
     }
 
-    // Sway subway car tsurikawa straps subtly
-    for (let i = 0; i < this.world.subwayCar.straps.length; i++) {
-      this.world.subwayCar.straps[i].rotation.z =
-        Math.sin(this.elapsed * 1.6 + i * 0.7) * 0.06;
+    const camZ = this.camera.position.z;
+
+    // Sway subway car tsurikawa straps subtly (only when near Sector 2 train)
+    if (camZ < -20 && camZ > -70) {
+      const straps = this.world.subwayCar.straps;
+      for (let i = 0; i < straps.length; i++) {
+        straps[i].rotation.z = Math.sin(this.elapsed * 1.6 + i * 0.7) * 0.06;
+      }
     }
 
     // Gently drift floating dust motes in the underground air
     this.dustPoints.position.y = Math.sin(this.elapsed * 0.45) * 0.14;
     this.dustPoints.position.x = Math.cos(this.elapsed * 0.3) * 0.1;
 
-    // Flickering overhead lights & emergency siren pulse
-    for (const fl of this.world.flickerLights) {
-      if (this.finalTapeCollected) {
+    // Flickering overhead lights & emergency siren pulse (color swap once + distance-culled wave)
+    if (this.finalTapeCollected && !this.lightsEmergencyRed) {
+      this.lightsEmergencyRed = true;
+      for (const fl of this.world.flickerLights) {
         fl.light.color.setHex(0xef4444);
         fl.bulbMat.color.setHex(0xef4444);
         fl.bulbMat.emissive.setHex(0xef4444);
+      }
+    } else if (!this.finalTapeCollected && this.lightsEmergencyRed) {
+      this.lightsEmergencyRed = false;
+      for (const fl of this.world.flickerLights) {
+        fl.light.color.setHex(fl.origColorHex);
+        fl.bulbMat.color.setHex(fl.origColorHex);
+        fl.bulbMat.emissive.setHex(fl.origColorHex);
+      }
+    }
+
+    for (const fl of this.world.flickerLights) {
+      if (Math.abs(fl.z - camZ) > 42) continue;
+      if (this.finalTapeCollected) {
         fl.light.intensity =
           fl.baseIntensity * (0.35 + Math.abs(Math.sin(this.elapsed * 4.5 + fl.seed)) * 0.8);
       } else {
@@ -7579,9 +7812,11 @@ export class HorrorEngine {
     }
 
     // Train interior tube flicker
-    const carFlicker = Math.sin(this.elapsed * 19) > 0.88 ? 0.32 : 1.0;
-    this.world.subwayCar.interiorLight.intensity = 2.0 * carFlicker;
-    this.world.subwayCar.tubeMat.emissiveIntensity = carFlicker > 0.5 ? 1.3 : 0.18;
+    if (camZ < -20 && camZ > -70) {
+      const carFlicker = Math.sin(this.elapsed * 19) > 0.88 ? 0.32 : 1.0;
+      this.world.subwayCar.interiorLight.intensity = 2.0 * carFlicker;
+      this.world.subwayCar.tubeMat.emissiveIntensity = carFlicker > 0.5 ? 1.3 : 0.18;
+    }
 
     if (this.finalTapeCollected && this.phase === 'playing') {
       const sWave = 0.5 + 0.5 * Math.sin(this.elapsed * 6.5);
