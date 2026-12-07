@@ -19,7 +19,6 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -2029,6 +2028,16 @@ export function createBarricade(rustTex: THREE.Texture): THREE.Group {
   return g;
 }
 
+const _archRibCache = new Map<
+  number,
+  {
+    colGeo: THREE.BoxGeometry;
+    archGeo: THREE.TubeGeometry;
+    concreteMat?: THREE.MeshStandardMaterial;
+    steelMat?: THREE.MeshStandardMaterial;
+  }
+>();
+
 export function createTunnelArchRib(
   spanWidth: number,
   height: number,
@@ -2036,37 +2045,51 @@ export function createTunnelArchRib(
   concreteTex: THREE.Texture,
 ): THREE.Group {
   const g = new THREE.Group();
-  const concreteMat = new THREE.MeshStandardMaterial({
-    color: 0x3a4042,
-    map: concreteTex,
-    roughness: 0.92,
-    metalness: 0.05,
-  });
-  const steelMat = new THREE.MeshStandardMaterial({
-    color: 0x2f3335,
-    map: rustTex,
-    roughness: 0.6,
-    metalness: 0.65,
-  });
+  let cached = _archRibCache.get(spanWidth);
+  if (!cached) {
+    const half = spanWidth / 2;
+    const colGeo = new THREE.BoxGeometry(0.28, height - 0.8, 0.34);
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-(half - 0.14), height - 0.9, 0),
+      new THREE.Vector3(-(half * 0.68), height - 0.25, 0),
+      new THREE.Vector3(0, height - 0.06, 0),
+      new THREE.Vector3(half * 0.68, height - 0.25, 0),
+      new THREE.Vector3(half - 0.14, height - 0.9, 0),
+    ]);
+    const archGeo = new THREE.TubeGeometry(curve, 12, 0.14, 5, false);
+    cached = { colGeo, archGeo };
+    _archRibCache.set(spanWidth, cached);
+  }
+  if (!cached.concreteMat) {
+    cached.concreteMat = new THREE.MeshStandardMaterial({
+      color: 0x3a4042,
+      map: concreteTex,
+      roughness: 0.92,
+      metalness: 0.05,
+    });
+  }
+  if (!cached.steelMat) {
+    cached.steelMat = new THREE.MeshStandardMaterial({
+      color: 0x2f3335,
+      map: rustTex,
+      roughness: 0.6,
+      metalness: 0.65,
+    });
+  }
 
   const half = spanWidth / 2;
-  // Side pilasters
   for (const s of [-1, 1]) {
-    const col = new THREE.Mesh(new THREE.BoxGeometry(0.28, height - 0.8, 0.34), concreteMat);
+    const col = new THREE.Mesh(cached.colGeo, cached.concreteMat);
     col.position.set(s * (half - 0.14), (height - 0.8) / 2, 0);
     col.receiveShadow = true;
+    col.matrixAutoUpdate = false;
+    col.updateMatrix();
     g.add(col);
   }
 
-  // Curved steel/concrete arch top via TubeGeometry
-  const curve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-(half - 0.14), height - 0.9, 0),
-    new THREE.Vector3(-(half * 0.68), height - 0.25, 0),
-    new THREE.Vector3(0, height - 0.06, 0),
-    new THREE.Vector3(half * 0.68, height - 0.25, 0),
-    new THREE.Vector3(half - 0.14, height - 0.9, 0),
-  ]);
-  const arch = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.14, 6, false), steelMat);
+  const arch = new THREE.Mesh(cached.archGeo, cached.steelMat);
+  arch.matrixAutoUpdate = false;
+  arch.updateMatrix();
   g.add(arch);
 
   return g;
@@ -3152,12 +3175,10 @@ export function buildSubwayWorld(
     return m;
   };
 
-  // Shared PBR Materials with paired Bump & Roughness Maps
+  // Shared PBR Materials with paired Roughness Maps
   const wallMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: textures.concreteWall,
-      bumpMap: textures.concreteBump,
-      bumpScale: 0.028,
       roughnessMap: textures.concreteRough,
       roughness: 0.92,
       metalness: 0.04,
@@ -3176,8 +3197,6 @@ export function buildSubwayWorld(
   const floorMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: textures.floodedFloor,
-      bumpMap: textures.floodedFloorBump,
-      bumpScale: 0.018,
       roughnessMap: textures.floodedFloorRough,
       roughness: 0.88,
       metalness: 0.1,
@@ -3186,12 +3205,10 @@ export function buildSubwayWorld(
   const wetFloorMat = trackMat(
     new THREE.MeshStandardMaterial({
       map: textures.floodedFloor,
-      bumpMap: textures.floodedFloorBump,
-      bumpScale: 0.012,
       roughnessMap: textures.floodedFloorRough,
-      color: 0x5d6d73,
+      color: 0xa6bac2,
       roughness: 0.42,
-      metalness: 0.25,
+      metalness: 0.22,
     }),
   );
   const ceilingMat = trackMat(
@@ -3258,6 +3275,8 @@ export function buildSubwayWorld(
     mesh.position.set(x, y, z);
     mesh.receiveShadow = receiveShadow;
     mesh.castShadow = h > 1.0 && w < 8 && d < 8;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     scene.add(mesh);
 
     let collider: ColliderBox | undefined;
@@ -3290,11 +3309,15 @@ export function buildSubwayWorld(
   ) => {
     const housing = new THREE.Mesh(lampHousingGeo, rustMat);
     housing.position.set(x, y, z);
+    housing.matrixAutoUpdate = false;
+    housing.updateMatrix();
     scene.add(housing);
 
     // Wire guard frame around industrial tube
     const guard = new THREE.Mesh(lampGuardGeo, rustMat);
     guard.position.set(x, y - 0.04, z);
+    guard.matrixAutoUpdate = false;
+    guard.updateMatrix();
     scene.add(guard);
 
     const bulbMat = trackMat(
@@ -3306,6 +3329,8 @@ export function buildSubwayWorld(
     );
     const bulb = new THREE.Mesh(lampBulbGeo, bulbMat);
     bulb.position.set(x, y - 0.06, z);
+    bulb.matrixAutoUpdate = false;
+    bulb.updateMatrix();
     scene.add(bulb);
 
     const effectiveIntensity = intensity * 0.72;
@@ -3348,6 +3373,8 @@ export function buildSubwayWorld(
     const mesh = new THREE.Mesh(signPlaneGeo, mat);
     mesh.position.set(x, y, z);
     mesh.rotation.y = rotY;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     scene.add(mesh);
   };
 
@@ -3368,6 +3395,8 @@ export function buildSubwayWorld(
     mesh.position.set(x, y, z);
     mesh.rotation.x = rotX;
     mesh.rotation.y = rotY;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     scene.add(mesh);
   };
 
@@ -4003,8 +4032,8 @@ export function buildSubwayWorld(
   addBox(-7.2, 1.8, -99.25, 0.4, 3.8, 27.8, wallMat, 's3_gal_outer');
   addBox(-4.9, 1.8, -85.5, 4.8, 3.8, 0.4, wallMat, 's3_gal_n');
   addBox(-4.9, 1.8, -113.0, 4.8, 3.8, 0.4, wallMat, 's3_gal_s');
-  addCeilingLamp(-4.9, -91.0, 0xfbbf24, 1.25, 10, 21.3);
-  addCeilingLamp(-4.9, -106.0, 0xfbbf24, 1.25, 10, 24.7);
+  addCeilingLamp(-4.9, -91.0, 0xfbbf24, 1.65, 12, 21.3);
+  addCeilingLamp(-4.9, -106.0, 0xfbbf24, 1.65, 12, 24.7);
   addSign(-2.35, 2.35, -88.5, Math.PI / 2, '保守配管迂回路', 'MAINTENANCE BYPASS', '#9a5b25');
 
   addBox(-6.3, 0.35, -99.0, 0.85, 0.7, 1.1, rustMat, 's3_gal_crate');
@@ -4018,12 +4047,14 @@ export function buildSubwayWorld(
     );
     pipe.rotation.x = Math.PI / 2;
     pipe.position.set(px, 3.25, -97);
+    pipe.matrixAutoUpdate = false;
+    pipe.updateMatrix();
     scene.add(pipe);
   }
 
-  // Red bulkhead lights down the flooded tunnel
+  // Red-amber bulkhead lights down the flooded tunnel (moody yet clear visibility)
   for (const lz of [-82, -94, -106, -115]) {
-    addCeilingLamp(0, lz, 0xef4444, 1.45, 11, Math.abs(lz) * 0.7);
+    addCeilingLamp(0, lz, 0xf87171, 2.05, 14, Math.abs(lz) * 0.7);
   }
   addBloodDecal(0.35, 0.014, -95, -Math.PI / 2, 0.15, 2.2);
   addBloodDecal(-2.36, 1.25, -101, 0, Math.PI / 2, 1.5);
@@ -4137,8 +4168,8 @@ export function buildSubwayWorld(
     },
   });
 
-  addCeilingLamp(0, -125.0, 0xfbbf24, 1.5, 12, 18.2);
-  addCeilingLamp(0, -140.0, 0x99f6e4, 1.4, 11, 19.7);
+  addCeilingLamp(0, -125.0, 0xfbbf24, 2.05, 15, 18.2);
+  addCeilingLamp(0, -140.0, 0x99f6e4, 1.95, 15, 19.7);
   addSign(0, 2.75, -118.3, Math.PI, '旧地下変電所', 'UNDERGROUND SUBSTATION', '#9a5b25');
   addSign(-6.45, 2.35, -130.5, Math.PI / 2, '西側試掘坑道', 'BOREHOLE TUNNEL', '#7c2d12');
   addSign(6.45, 2.35, -132.75, -Math.PI / 2, '補助変電制御室', 'AUX SWITCHGEAR', '#b91c1c');
@@ -4156,7 +4187,7 @@ export function buildSubwayWorld(
     rib.position.set(rx, 0, -130.5);
     scene.add(rib);
   }
-  addCeilingLamp(-13.5, -130.5, 0xf87171, 1.3, 8, 21.3);
+  addCeilingLamp(-13.5, -130.5, 0xfca5a5, 1.8, 11, 21.3);
   addBloodDecal(-15.6, 0.015, -130.8, -Math.PI / 2, 0.4, 2.1);
 
   addBox(-15.2, 0.35, -130.7, 0.9, 0.7, 0.9, rustMat, 'bore_crate_log');
@@ -4185,7 +4216,7 @@ export function buildSubwayWorld(
   addBox(12.5, 1.8, -132.75, 0.4, 3.8, 10.8, wallMat, 'aux_e');
   addBox(9.6, 1.8, -127.5, 6.0, 3.8, 0.4, wallMat, 'aux_n');
   addBox(9.6, 1.8, -138.0, 6.0, 3.8, 0.4, wallMat, 'aux_s');
-  addCeilingLamp(9.6, -132.75, 0xfbbf24, 1.4, 9, 24.6);
+  addCeilingLamp(9.6, -132.75, 0xfbbf24, 1.85, 11, 24.6);
   addBox(9.6, 1.1, -129.0, 1.8, 2.2, 1.1, rustMat, 'aux_rack');
 
   const subBreakerBuilt = createBreakerBox(textures.rustMetal);
@@ -4248,8 +4279,8 @@ export function buildSubwayWorld(
     rib.position.set(0, 0, az);
     scene.add(rib);
   }
-  addCeilingLamp(0, -152.0, 0x99f6e4, 1.2, 10, 26.2);
-  addCeilingLamp(0, -168.0, 0xf87171, 1.15, 9, 27.9);
+  addCeilingLamp(0, -152.0, 0x99f6e4, 1.75, 13, 26.2);
+  addCeilingLamp(0, -168.0, 0xfca5a5, 1.7, 12, 27.9);
   addBloodDecal(0.3, 0.014, -161.0, -Math.PI / 2, 0.6, 2.2);
 
   addBox(-1.9, 0.35, -154.0, 0.85, 0.7, 0.85, rustMat, 's4_pass_crate_log');
@@ -4297,7 +4328,7 @@ export function buildSubwayWorld(
   addBox(-10.8, 1.8, -187.5, 0.4, 3.8, 11.4, wallMat, 'arch_w');
   addBox(-8.75, 1.8, -182.0, 4.3, 3.8, 0.4, wallMat, 'arch_n');
   addBox(-8.75, 1.8, -193.0, 4.3, 3.8, 0.4, wallMat, 'arch_s');
-  addCeilingLamp(-8.75, -187.5, 0x99f6e4, 1.3, 8, 28.1);
+  addCeilingLamp(-8.75, -187.5, 0x99f6e4, 1.65, 10, 28.1);
 
   // East Generator Wing (x: +6.7 to +10.8, z: -182 to -193)
   addBox(8.75, -0.1, -187.5, 4.3, 0.2, 11.4, floorMat);
@@ -4305,7 +4336,7 @@ export function buildSubwayWorld(
   addBox(10.8, 1.8, -187.5, 0.4, 3.8, 11.4, wallMat, 'gen_e');
   addBox(8.75, 1.8, -182.0, 4.3, 3.8, 0.4, wallMat, 'gen_n');
   addBox(8.75, 1.8, -193.0, 4.3, 3.8, 0.4, wallMat, 'gen_s');
-  addCeilingLamp(8.75, -187.5, 0xfbbf24, 1.3, 8, 29.4);
+  addCeilingLamp(8.75, -187.5, 0xfbbf24, 1.65, 10, 29.4);
   addBox(9.3, 0.7, -187.5, 1.4, 1.4, 3.0, rustMat, 'gen_turbine');
   addBox(8.0, 0.35, -190.5, 0.85, 0.7, 0.85, rustMat, 'gen_crate');
   addBatteryPickup('battery_s5', 8.0, 0.71, -190.5);
@@ -4394,10 +4425,10 @@ export function buildSubwayWorld(
   });
 
   // Command room lamps + emergency sirens (turn red on climax!)
-  addCeilingLamp(0, -188, 0x99f6e4, 2.0, 15, 22.5);
-  addCeilingLamp(0, -207.5, 0xf87171, 1.2, 10, 26.4);
-  addCeilingLamp(0, -220.5, 0xf87171, 1.2, 10, 31.1);
-  addCeilingLamp(0, -230.5, 0xf87171, 1.2, 10, 35.8);
+  addCeilingLamp(0, -188, 0x99f6e4, 2.45, 17, 22.5);
+  addCeilingLamp(0, -207.5, 0xfca5a5, 1.75, 13, 26.4);
+  addCeilingLamp(0, -220.5, 0xfca5a5, 1.75, 13, 31.1);
+  addCeilingLamp(0, -230.5, 0xfca5a5, 1.75, 13, 35.8);
   for (const sz of [-181, -195, -206, -218, -230]) {
     const sl = new THREE.PointLight(0xef4444, 0, 14, 1.6);
     sl.position.set(0, 3.3, sz);
@@ -4440,7 +4471,7 @@ export function buildSubwayWorld(
   addBox(-5.8, 1.8, -210.9, 0.4, 3.8, 15.6, wallMat, 'duct_w');
   addBox(-4.0, 1.8, -203.2, 3.8, 3.8, 0.4, wallMat, 'duct_n');
   addBox(-4.0, 1.8, -218.6, 3.8, 3.8, 0.4, wallMat, 'duct_s');
-  addCeilingLamp(-4.0, -210.9, 0xfbbf24, 1.2, 9, 34.5);
+  addCeilingLamp(-4.0, -210.9, 0xfbbf24, 1.6, 11, 34.5);
   addSign(-1.95, 2.35, -205.4, Math.PI / 2, '保守ダクト迂回路', 'BYPASS DUCT', '#15803d');
 
   // Escape Corridor Tunnel Arch Ribs
@@ -4735,7 +4766,6 @@ export class HorrorEngine {
   private camera: THREE.PerspectiveCamera;
   private composer: EffectComposer | null = null;
   private vhsPass: ShaderPass | null = null;
-  private envMap: THREE.Texture;
   private textures: ProceduralTextureSet;
   private world: WorldHandles;
   private entity: EntityRig;
@@ -4746,8 +4776,8 @@ export class HorrorEngine {
   private cameraFillLight: THREE.PointLight;
   private hemiLight: THREE.HemisphereLight;
   private lightPool: THREE.PointLight[] = [];
-  private readonly lightPoolBestIdx = new Int32Array(10);
-  private readonly lightPoolBestDist = new Float32Array(10);
+  private readonly lightPoolBestIdx = new Int32Array(6);
+  private readonly lightPoolBestDist = new Float32Array(6);
   private lightsEmergencyRed = false;
   private pausedRenderAccum = 0;
 
@@ -4917,15 +4947,13 @@ export class HorrorEngine {
     const height = container.clientHeight || window.innerHeight;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
-    );
+    this.renderer.setPixelRatio(1);
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -4935,26 +4963,20 @@ export class HorrorEngine {
     this.scene.background = new THREE.Color(0x030405);
     this.scene.fog = new THREE.FogExp2(0x030405, 0.072);
 
-    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.envMap = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = this.envMap;
-    this.scene.environmentIntensity = 0.05;
-    pmremGenerator.dispose();
-
     // Oppressive underground darkness (flashlight genuinely required)
-    this.hemiLight = new THREE.HemisphereLight(0x202926, 0x050607, 0.055);
+    this.hemiLight = new THREE.HemisphereLight(0x202926, 0x050607, 0.075);
     this.scene.add(this.hemiLight);
 
     const initialFov = width / height < 0.85 ? 86 : 72;
-    this.camera = new THREE.PerspectiveCamera(initialFov, width / height, 0.1, 85);
+    this.camera = new THREE.PerspectiveCamera(initialFov, width / height, 0.1, 42);
     this.camera.position.copy(this.playerPos);
 
     // Minimal close-range bounce so pitch black stays dark beyond arm's reach
     this.cameraFillLight = new THREE.PointLight(0xdbeafe, 0.09, 2.4, 1.6);
     this.scene.add(this.cameraFillLight);
 
-    // Fixed-size PointLight pool (evaluates only nearest 10 active lights with zero shader recompile)
-    for (let i = 0; i < 10; i++) {
+    // Fixed-size PointLight pool (evaluates only nearest 6 active lights with zero shader recompile)
+    for (let i = 0; i < 6; i++) {
       const pl = new THREE.PointLight(0xffffff, 0, 14, 1.65);
       this.scene.add(pl);
       this.lightPool.push(pl);
@@ -4970,8 +4992,8 @@ export class HorrorEngine {
       0.96,
     );
     this.flashlight.castShadow = !this.isSoftwareGl;
-    this.flashlight.shadow.mapSize.width = 768;
-    this.flashlight.shadow.mapSize.height = 768;
+    this.flashlight.shadow.mapSize.width = 512;
+    this.flashlight.shadow.mapSize.height = 512;
     this.flashlight.shadow.bias = -0.0005;
     this.flashlight.shadow.normalBias = 0.02;
     this.flashlightTarget = new THREE.Object3D();
@@ -4979,7 +5001,7 @@ export class HorrorEngine {
     this.scene.add(this.flashlightTarget);
     this.flashlight.target = this.flashlightTarget;
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(this.renderer.capabilities.getMaxAnisotropy(), 2);
     this.textures = createProceduralTextures(maxAniso);
     this.flashlight.map = this.textures.flashlightCookie;
 
@@ -5437,14 +5459,9 @@ export class HorrorEngine {
       1.25,
     );
     this.hemiLight.intensity = THREE.MathUtils.clamp(
-      0.055 + b * 0.14,
-      0.02,
-      0.12,
-    );
-    this.scene.environmentIntensity = THREE.MathUtils.clamp(
-      0.05 + b * 0.10,
-      0.02,
-      0.095,
+      0.075 + b * 0.16,
+      0.03,
+      0.145,
     );
     if (this.vhsPass) {
       this.vhsPass.uniforms.uBrightness.value = b;
@@ -7619,7 +7636,7 @@ export class HorrorEngine {
         this.frameId = window.setTimeout(poll, 5);
       } else {
         if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 80);
+        this.frameId = window.setTimeout(cb, 16);
       }
     };
     this.frameId = window.setTimeout(poll, 5);
@@ -7633,7 +7650,7 @@ export class HorrorEngine {
     const bestIdx = this.lightPoolBestIdx;
     const bestDist = this.lightPoolBestDist;
     let count = 0;
-    const maxRangeSq = 36 * 36;
+    const maxRangeSq = 28 * 28;
     const vLights = this.world.virtualLights;
 
     for (let i = 0; i < vLights.length; i++) {
@@ -8170,6 +8187,7 @@ export class HorrorEngine {
       .addScaledVector(_vec3C, 6.0);
 
     // Update interact prompt
+    const prevPrompt = this.currentInteractPrompt;
     const nearest = this.findNearestInteractable();
     this.currentInteractPrompt = nearest ? nearest.prompt : null;
 
@@ -8177,8 +8195,10 @@ export class HorrorEngine {
     const glitchTotal = Math.max(this.vhsGlitch, proximityTension * 0.35);
     this.updateVhsUniforms(glitchTotal);
 
-    // Throttled HUD sync (~10fps for React text counters, immediate on state changes)
-    if (this.elapsed - this.lastHudPush > 0.1) {
+    // Sync immediately on prompt change, otherwise throttle HUD polling (~5.5fps)
+    if (prevPrompt !== this.currentInteractPrompt) {
+      this.pushHud(true);
+    } else if (this.elapsed - this.lastHudPush > 0.18) {
       this.pushHud(false);
     }
   }
@@ -8196,7 +8216,7 @@ export class HorrorEngine {
   }
 
   private pushHud(force: boolean): void {
-    if (!force && this.elapsed - this.lastHudPush < 0.09) return;
+    if (!force && this.elapsed - this.lastHudPush < 0.17) return;
     this.lastHudPush = this.elapsed;
     const sector = this.getCurrentSector();
     const showDeadModal =
@@ -8272,7 +8292,6 @@ export class HorrorEngine {
     this.dustMat.dispose();
     this.dustTex.dispose();
     this.textures.all.forEach((t) => t.dispose());
-    this.envMap.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
