@@ -3101,6 +3101,7 @@ export interface WorldHandles {
   door2: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   door3: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   door4: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
+  s5EntryGate: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   shutter4: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   escapeGate: { group: THREE.Group; doorPanel: THREE.Mesh; collider: ColliderBox; open: boolean };
   steamValve: {
@@ -4321,6 +4322,20 @@ export function buildSubwayWorld(
   addBox(-4.1, 1.8, -176, 5.2, 3.8, 0.4, wallMat, 's5_front_l');
   addBox(4.1, 1.8, -176, 5.2, 3.8, 0.4, wallMat, 's5_front_r');
   addBox(0, 3.25, -176, 3.2, 0.9, 0.4, wallMat);
+  const s5EntryGateBuilt = createShutterGate(textures.rustMetal, textures.rustMetalBump);
+  s5EntryGateBuilt.group.position.set(0, 0, -176);
+  s5EntryGateBuilt.doorPanel.position.y = 4.5;
+  scene.add(s5EntryGateBuilt.group);
+  const s5EntryGateCollider: ColliderBox = {
+    id: 's5_entry_gate',
+    minX: -1.6,
+    maxX: 1.6,
+    minZ: -176.3,
+    maxZ: -175.7,
+    active: false,
+  };
+  colliders.push(s5EntryGateCollider);
+  const s5EntryGate = { ...s5EntryGateBuilt, collider: s5EntryGateCollider, open: true };
 
   // West Archive Wing (x: -10.8 to -6.7, z: -182 to -193)
   addBox(-8.75, -0.1, -187.5, 4.3, 0.2, 11.4, floorMat);
@@ -4669,6 +4684,7 @@ export function buildSubwayWorld(
     door2,
     door3,
     door4,
+    s5EntryGate,
     shutter4,
     escapeGate,
     steamValve,
@@ -4711,32 +4727,33 @@ function detectSoftwareWebGL(): boolean {
 
 const SECTOR5_NAV_NODES: readonly { x: number; z: number }[] = [
   { x: 0, z: -178.5 }, // 0: north entry
-  { x: -2.1, z: -184.5 }, // 1: cmd NW
-  { x: 2.1, z: -184.5 }, // 2: cmd NE
+  { x: -2.2, z: -184.5 }, // 1: cmd NW
+  { x: 2.2, z: -184.5 }, // 2: cmd NE
   { x: -2.3, z: -188.0 }, // 3: cmd W flank
   { x: 2.3, z: -188.0 }, // 4: cmd E flank
-  { x: -2.1, z: -191.5 }, // 5: cmd SW
-  { x: 2.1, z: -191.5 }, // 6: cmd SE
-  { x: -5.5, z: -187.15 }, // 7: archive doorway
-  { x: -8.0, z: -187.15 }, // 8: archive inside
-  { x: 5.5, z: -187.15 }, // 9: generator doorway
-  { x: 7.8, z: -187.15 }, // 10: generator inside
-  { x: 0, z: -197.5 }, // 11: cmd south before shutter4
-  { x: 0, z: -202.2 }, // 12: escape north after shutter4
+  { x: -2.2, z: -191.5 }, // 5: cmd SW
+  { x: 2.2, z: -191.5 }, // 6: cmd SE
+  { x: -6.2, z: -187.15 }, // 7: archive doorway
+  { x: -8.2, z: -187.15 }, // 8: archive inside
+  { x: 6.2, z: -187.15 }, // 9: generator doorway
+  { x: 8.0, z: -187.15 }, // 10: generator inside
+  { x: 0, z: -195.5 }, // 11: cmd south center before shutter4
+  { x: 0, z: -201.5 }, // 12: escape north after shutter4
   { x: 0, z: -205.4 }, // 13: escape valve / north duct junction
   { x: 0, z: -210.5 }, // 14: escape mid before isolation gate
   { x: 0, z: -216.4 }, // 15: escape south after gate / south duct junction
-  { x: -3.6, z: -205.4 }, // 16: duct north
+  { x: -3.8, z: -205.4 }, // 16: duct north
   { x: -3.8, z: -210.9 }, // 17: duct mid
-  { x: -3.6, z: -216.4 }, // 18: duct south
+  { x: -3.8, z: -216.4 }, // 18: duct south
   { x: 0, z: -224.0 }, // 19: escape deep corridor
   { x: 0, z: -232.0 }, // 20: lift approach
+  { x: 0, z: -183.5 }, // 21: cmd north center
 ];
 
 const SECTOR5_NAV_EDGES: readonly (readonly number[])[] = [
-  [1, 2], // 0
-  [0, 2, 3, 7], // 1
-  [0, 1, 4, 9], // 2
+  [1, 2, 21], // 0
+  [0, 2, 3, 7, 21], // 1
+  [0, 1, 4, 9, 21], // 2
   [1, 5, 7], // 3
   [2, 6, 9], // 4
   [3, 6, 7, 11], // 5
@@ -4755,6 +4772,7 @@ const SECTOR5_NAV_EDGES: readonly (readonly number[])[] = [
   [15, 17], // 18
   [15, 20], // 19
   [19], // 20
+  [0, 1, 2], // 21
 ];
 
 export class HorrorEngine {
@@ -4905,8 +4923,10 @@ export class HorrorEngine {
   private elevatorDiveYOffset = 0;
   private elevatorDoorCloseStarted = false;
   private elevatorDoorSlammed = false;
+  private elevatorAscendNotified = false;
+  private elevatorDoorStartAbsX = 1.55;
   private elevatorChaseStartX = 0;
-  private elevatorChaseStartZ = -223.0;
+  private elevatorChaseStartZ = -221.5;
 
   // Visual FX & Brightness state
   private brightness = 0;
@@ -5210,7 +5230,9 @@ export class HorrorEngine {
 
   public restartCheckpoint(): void {
     this.audio.unlock();
-    const sector = this.getCurrentSector();
+    const sector: SectorId = this.finalTapeCollected
+      ? 5
+      : this.getCurrentSector();
 
     const resetInteractables = (ids: string[], enabled = true) => {
       const idSet = new Set(ids);
@@ -5252,6 +5274,7 @@ export class HorrorEngine {
       this.world.officeDoor.collider.active = false;
       this.world.officeDoor.ledMat.color.setHex(0x52525b);
       this.world.officeDoor.ledMat.emissive.setHex(0x27272a);
+      this.world.officeDoor.ledMat.emissiveIntensity = 0.8;
       this.world.officeLamp.shattered = false;
       this.world.officeLamp.light.color.setHex(0xffb454);
       this.world.officeLamp.light.intensity = 3.4;
@@ -5273,6 +5296,7 @@ export class HorrorEngine {
     } else if (sector === 3) {
       this.playerPos.set(0, PLAYER_EYE_HEIGHT, -78.5);
       this.yaw = 0;
+      this.hasMasterKey = false;
 
       // Reset all Sector 3 scares, gate, logs & pickups
       dropScares(['story_tunnel', 's3_gallery_peek', 's4_tunnel_ambush']);
@@ -5286,6 +5310,7 @@ export class HorrorEngine {
     } else if (sector === 4) {
       this.playerPos.set(0, PLAYER_EYE_HEIGHT, -120.5);
       this.yaw = 0;
+      this.hasMasterKey = false;
 
       // Reset all Sector 4 breaker, gate, scares, logs & pickups
       dropScares([
@@ -5322,10 +5347,18 @@ export class HorrorEngine {
     } else {
       this.playerPos.set(0, PLAYER_EYE_HEIGHT, this.finalTapeCollected ? -191.5 : -178.5);
       this.yaw = 0;
+      this.hasMasterKey = false;
       if (!this.finalTapeCollected) {
+        this.world.s5EntryGate.open = true;
+        this.world.s5EntryGate.doorPanel.position.y = 4.5;
+        this.world.s5EntryGate.collider.active = false;
         dropScares(['story_bunker']);
         dropLogs(['log_escape_cam', 'log_bunker']);
         resetInteractables(['battery_s5', 'log_escape_cam', 'log_bunker', 'final_tape'], true);
+      } else {
+        this.world.s5EntryGate.open = false;
+        this.world.s5EntryGate.doorPanel.position.y = 1.525;
+        this.world.s5EntryGate.collider.active = true;
       }
     }
 
@@ -5342,6 +5375,8 @@ export class HorrorEngine {
     this.currentInteractPrompt = null;
     this.entityVisible = false;
     this.entity.group.visible = false;
+    this.entityTimer = 0;
+    this.jumpscareHoldTimer = 0;
     this.entityStunTimer = 0;
     this.tunnelAmbushActive = false;
     this.tunnelAmbushLurking = false;
@@ -5354,6 +5389,7 @@ export class HorrorEngine {
     this.elevatorDiveYOffset = 0;
     this.elevatorDoorCloseStarted = false;
     this.elevatorDoorSlammed = false;
+    this.elevatorAscendNotified = false;
     this.chaseIntroTimer = 0;
     this.deathReason = '';
     this.entityChaseActive = this.finalTapeCollected;
@@ -5375,6 +5411,10 @@ export class HorrorEngine {
 
     if (this.finalTapeCollected) {
       // Reset escape gimmicks & escape corridor battery cleanly so player can replay Sector 5 escape fairly
+      this.world.shutter4.open = true;
+      this.world.shutter4.doorPanel.position.y = 4.5;
+      this.world.shutter4.collider.active = false;
+
       this.world.steamValve.used = false;
       this.world.steamValve.wheelPivot.rotation.z = 0;
       this.world.steamValve.steamCloud.visible = false;
@@ -5398,7 +5438,10 @@ export class HorrorEngine {
       this.world.elevator.statusLight.color.setHex(0xef4444);
       this.world.elevator.statusLight.emissive.setHex(0xef4444);
 
-      resetInteractables(['steam_valve', 'escape_switch', 'elevator_btn', 'battery_s5_esc'], true);
+      resetInteractables(['steam_valve', 'escape_switch', 'battery_s5_esc'], true);
+      resetInteractables(['elevator_btn'], true);
+      const elev = this.world.interactables.find((i) => i.id === 'elevator_btn');
+      if (elev) elev.prompt = '[E] 非常リフトを呼び出す';
 
       this.entity.group.position.set(2.8, 0, -178.5);
       this.entityLastPosX = 2.8;
@@ -5619,6 +5662,8 @@ export class HorrorEngine {
     this.elevatorDiveYOffset = 0;
     this.elevatorDoorCloseStarted = false;
     this.elevatorDoorSlammed = false;
+    this.elevatorAscendNotified = false;
+    this.jumpscareHoldTimer = 0;
     this.vhsGlitch = 0;
     this.cameraShake = 0;
     this.flashStrength = 0;
@@ -5651,6 +5696,10 @@ export class HorrorEngine {
     this.world.door4.doorPanel.position.y = 1.525;
     this.world.door4.collider.active = true;
 
+    this.world.s5EntryGate.open = true;
+    this.world.s5EntryGate.doorPanel.position.y = 4.5;
+    this.world.s5EntryGate.collider.active = false;
+
     this.world.shutter4.open = false;
     this.world.shutter4.doorPanel.position.y = 1.525;
     this.world.shutter4.collider.active = true;
@@ -5674,6 +5723,7 @@ export class HorrorEngine {
     this.world.officeDoor.collider.active = false;
     this.world.officeDoor.ledMat.color.setHex(0x52525b);
     this.world.officeDoor.ledMat.emissive.setHex(0x27272a);
+    this.world.officeDoor.ledMat.emissiveIntensity = 0.8;
 
     this.world.officeLamp.shattered = false;
     this.world.officeLamp.light.color.setHex(0xffb454);
@@ -5706,6 +5756,8 @@ export class HorrorEngine {
       item.mesh.visible = true;
       if (item.id === 'breaker') {
         item.prompt = '[E] 主電源ブレーカーを入れる（要：ヒューズ）';
+      } else if (item.id === 'elevator_btn') {
+        item.prompt = '[E] 非常リフトを呼び出す';
       }
     });
   }
@@ -5996,6 +6048,7 @@ export class HorrorEngine {
       this.showSubtitle('施錠されている。駅務室のマスターキーが必要だ。', 3.0);
       return;
     }
+    this.hasMasterKey = false;
     this.audio.playGateGrind();
     this.world.door2.open = true;
     this.world.door2.collider.active = false;
@@ -6090,7 +6143,14 @@ export class HorrorEngine {
     const item = this.world.interactables.find((i) => i.id === 'final_tape');
     if (item) item.enabled = false;
 
-    // Climax Escape Sequence + Isolation Lockdown Gimmicks!
+    // Climax Escape Sequence + Seal North Entry + Isolation Lockdown Gimmicks!
+    this.world.s5EntryGate.open = false;
+    this.world.s5EntryGate.doorPanel.position.y = 1.525;
+    this.world.s5EntryGate.collider.active = true;
+    if (this.playerPos.z > -176.6) {
+      this.playerPos.z = -176.6;
+    }
+
     this.world.shutter4.open = true;
     this.world.shutter4.collider.active = false;
 
@@ -6207,6 +6267,11 @@ export class HorrorEngine {
       this.elevatorScareFired = false;
       this.elevatorDoorCloseStarted = false;
       this.elevatorDoorSlammed = false;
+      this.elevatorAscendNotified = false;
+      this.elevatorDoorStartAbsX = Math.max(
+        0.56,
+        Math.abs(this.world.elevator.leftDoor.position.x),
+      );
       this.elevatorDiveStartX = this.playerPos.x;
       this.elevatorDiveStartZ = this.playerPos.z;
       this.elevatorDiveStartYaw = this.yaw;
@@ -6215,15 +6280,15 @@ export class HorrorEngine {
       // Ensure Saeki is visibly charging down the red-lit corridor behind the player
       const currentInCorridor =
         this.entityVisible &&
-        this.entity.group.position.z < -210.0 &&
+        this.entity.group.position.z < -208.0 &&
         this.entity.group.position.z > -233.2 &&
         Math.abs(this.entity.group.position.x) < 2.1;
       this.elevatorChaseStartX = currentInCorridor
         ? THREE.MathUtils.clamp(this.entity.group.position.x, -0.85, 0.85)
         : 0;
       this.elevatorChaseStartZ = currentInCorridor
-        ? THREE.MathUtils.clamp(this.entity.group.position.z, -225.5, -220.5)
-        : -223.0;
+        ? THREE.MathUtils.clamp(this.entity.group.position.z, -223.8, -219.5)
+        : -221.5;
 
       this.entity.group.position.set(
         this.elevatorChaseStartX,
@@ -6424,15 +6489,17 @@ export class HorrorEngine {
   ): { x: number; z: number } {
     const shutterActive = this.world.shutter4.collider.active;
     const gateActive = this.world.escapeGate.collider.active;
+    const distToCached = Math.hypot(ex - this.navCacheResultX, ez - this.navCacheResultZ);
     if (
       this.navCacheTime >= 0 &&
-      this.elapsed - this.navCacheTime < 0.1 &&
+      this.elapsed - this.navCacheTime < 0.08 &&
+      distToCached > 1.35 &&
       this.navCacheShutterActive === shutterActive &&
       this.navCacheGateActive === gateActive &&
-      Math.abs(ex - this.navCacheEx) < 0.9 &&
-      Math.abs(ez - this.navCacheEz) < 0.9 &&
-      Math.abs(gx - this.navCacheGx) < 1.1 &&
-      Math.abs(gz - this.navCacheGz) < 1.1
+      Math.abs(ex - this.navCacheEx) < 0.35 &&
+      Math.abs(ez - this.navCacheEz) < 0.35 &&
+      Math.abs(gx - this.navCacheGx) < 0.75 &&
+      Math.abs(gz - this.navCacheGz) < 0.75
     ) {
       return { x: this.navCacheResultX, z: this.navCacheResultZ };
     }
@@ -6440,11 +6507,15 @@ export class HorrorEngine {
     const nCount = SECTOR5_NAV_NODES.length;
     let startIdx = 0;
     let bestStartScore = Infinity;
+    let losStart = -1;
+    let bestLosStart = Infinity;
     let fallbackStart = 0;
     let bestFallbackStart = Infinity;
 
     let goalIdx = 0;
     let bestGoalScore = Infinity;
+    let losGoal = -1;
+    let bestLosGoal = Infinity;
     let fallbackGoal = 0;
     let bestFallbackGoal = Infinity;
 
@@ -6455,9 +6526,15 @@ export class HorrorEngine {
         bestFallbackStart = sd;
         fallbackStart = i;
       }
-      if (sd < bestStartScore && this.hasPathClear(ex, ez, n.x, n.z, 0.24)) {
+      if (sd < bestStartScore && this.hasPathClear(ex, ez, n.x, n.z, 0.16)) {
         bestStartScore = sd;
         startIdx = i;
+      } else if (
+        sd < bestLosStart &&
+        this.hasVisualLineOfSight(ex, ez, n.x, n.z)
+      ) {
+        bestLosStart = sd;
+        losStart = i;
       }
 
       const gd = Math.hypot(n.x - gx, n.z - gz);
@@ -6465,14 +6542,24 @@ export class HorrorEngine {
         bestFallbackGoal = gd;
         fallbackGoal = i;
       }
-      if (gd < bestGoalScore && this.hasPathClear(gx, gz, n.x, n.z, 0.24)) {
+      if (gd < bestGoalScore && this.hasPathClear(gx, gz, n.x, n.z, 0.16)) {
         bestGoalScore = gd;
         goalIdx = i;
+      } else if (
+        gd < bestLosGoal &&
+        this.hasVisualLineOfSight(gx, gz, n.x, n.z)
+      ) {
+        bestLosGoal = gd;
+        losGoal = i;
       }
     }
 
-    if (bestStartScore === Infinity) startIdx = fallbackStart;
-    if (bestGoalScore === Infinity) goalIdx = fallbackGoal;
+    if (bestStartScore === Infinity) {
+      startIdx = losStart !== -1 ? losStart : fallbackStart;
+    }
+    if (bestGoalScore === Infinity) {
+      goalIdx = losGoal !== -1 ? losGoal : fallbackGoal;
+    }
 
     let resX = gx;
     let resZ = gz;
@@ -6531,15 +6618,21 @@ export class HorrorEngine {
           const first = SECTOR5_NAV_NODES[path[0]];
           resX = first.x;
           resZ = first.z;
-          // Corner-cutting: skip first node if second node is directly clear
+          // Corner-cutting only with wide clearance margin so doorway corners never snag
           if (path.length >= 2) {
             const second = SECTOR5_NAV_NODES[path[1]];
-            if (this.hasPathClear(ex, ez, second.x, second.z, 0.3)) {
+            if (this.hasPathClear(ex, ez, second.x, second.z, 0.36)) {
               resX = second.x;
               resZ = second.z;
             }
           }
         }
+      }
+    } else {
+      const n = SECTOR5_NAV_NODES[startIdx];
+      if (!this.hasPathClear(ex, ez, gx, gz, 0.24)) {
+        resX = n.x;
+        resZ = n.z;
       }
     }
 
@@ -6565,13 +6658,13 @@ export class HorrorEngine {
     const s = this.entityWhiskerSign;
     const offsets = this.whiskerOffsets;
     offsets[0] = 0;
-    offsets[1] = 0.52 * s;
-    offsets[2] = -0.52 * s;
-    offsets[3] = 1.02 * s;
-    offsets[4] = -1.02 * s;
-    offsets[5] = 1.48 * s;
-    offsets[6] = -1.48 * s;
-    const probeDist = Math.min(0.85, Math.max(0.35, distToTarget));
+    offsets[1] = 0.45 * s;
+    offsets[2] = -0.45 * s;
+    offsets[3] = 0.92 * s;
+    offsets[4] = -0.92 * s;
+    offsets[5] = 1.42 * s;
+    offsets[6] = -1.42 * s;
+    const probeDist = Math.min(0.82, Math.max(0.32, distToTarget));
 
     let chosenAngle = baseAngle;
     let foundClear = false;
@@ -6588,9 +6681,9 @@ export class HorrorEngine {
     if (!foundClear) {
       for (let i = 0; i < 7; i++) {
         const a = baseAngle + offsets[i];
-        const px = ex + Math.cos(a) * 0.38;
-        const pz = ez + Math.sin(a) * 0.38;
-        if (this.hasPathClear(ex, ez, px, pz, 0.24)) {
+        const px = ex + Math.cos(a) * 0.34;
+        const pz = ez + Math.sin(a) * 0.34;
+        if (this.hasPathClear(ex, ez, px, pz, 0.22)) {
           chosenAngle = a;
           break;
         }
@@ -6608,11 +6701,18 @@ export class HorrorEngine {
     this.entityLastPosX = nx;
     this.entityLastPosZ = nz;
 
-    if (moved < speed * dt * 0.22) {
+    if (moved < speed * dt * 0.24) {
       this.entityStuckTimer += dt;
-      if (this.entityStuckTimer > 0.26) {
+      if (this.entityStuckTimer > 0.22) {
         this.entityWhiskerSign *= -1;
         this.entityStuckTimer = 0;
+        this.navCacheTime = -1;
+        // Centering nudge away from doorway jambs or crate corners
+        const sideAngle = baseAngle + (Math.PI / 2) * this.entityWhiskerSign;
+        this.moveEntityWithCollision(
+          Math.cos(sideAngle) * 0.14,
+          Math.sin(sideAngle) * 0.14,
+        );
       }
     } else {
       this.entityStuckTimer = 0;
@@ -7120,16 +7220,16 @@ export class HorrorEngine {
 
         // 1) Sensory Detection: Visual LOS + Flashlight Glow + Sprint/Walk Noise + Lift Alarm
         const hasLOS = this.hasVisualLineOfSight(ex, ez, px, pz);
-        const sightRange = this.flashlightOn ? 25.0 : 10.5;
-        const heardSprint = this.playerSprinting && playerDist < 19.5;
-        const heardWalk = this.playerMoving && playerDist < 7.2;
+        const sightRange = this.flashlightOn ? 32.0 : 15.0;
+        const heardSprint = this.playerSprinting && playerDist < 24.0;
+        const heardWalk = this.playerMoving && playerDist < 11.0;
         const liftAlarm = this.world.elevator.waiting || this.world.elevator.arrived;
         const detectedNow =
           (hasLOS && playerDist <= sightRange) ||
           heardSprint ||
           heardWalk ||
           liftAlarm ||
-          playerDist < 4.5;
+          playerDist < 5.5;
 
         // Check smart duct exit cutoff: player in West Duct while main isolation gate is open!
         const playerInDuct = px < -2.2 && pz < -203.5 && pz > -218.5;
@@ -7141,21 +7241,21 @@ export class HorrorEngine {
 
         let goalX = px;
         let goalZ = pz;
-        let moveSpeed = 4.25;
+        let moveSpeed = 4.6;
 
         if (canCutOffDuct) {
           // Anticipate duct exit & sprint down main hall to ambush south opening!
           this.entityAlertState = 'intercepting';
-          goalX = -1.0;
+          goalX = -1.1;
           goalZ = -216.6;
-          moveSpeed = 4.55;
+          moveSpeed = 4.88;
           this.entityMode = 'rush';
         } else if (detectedNow) {
           this.entityAlertState = 'hunting';
-          this.entityMemoryTimer = 0;
+          this.entityMemoryTimer = 5.5;
 
           // Velocity-lead target when chasing in open space for smart corner cutting
-          const leadScale = hasLOS && playerDist > 3.2 ? 0.42 : 0.15;
+          const leadScale = hasLOS && playerDist > 3.2 ? 0.45 : 0.15;
           const predX = px + this.playerVelX * leadScale;
           const predZ = pz + this.playerVelZ * leadScale;
           if (this.hasPathClear(px, pz, predX, predZ, 0.30)) {
@@ -7169,38 +7269,42 @@ export class HorrorEngine {
           goalX = this.entityLastKnownX;
           goalZ = this.entityLastKnownZ;
           moveSpeed = liftAlarm
-            ? 4.52
+            ? 4.92
             : hasLOS
-              ? playerDist < 6.5
-                ? 4.48
-                : 4.28
-              : 4.05;
+              ? playerDist < 7.0
+                ? 4.78
+                : 4.58
+              : 4.46;
+          this.entityMode = 'rush';
+        } else if (this.entityMemoryTimer > 0) {
+          // Active pursuit memory: keep tracking player's trail relentlessly around corners!
+          this.entityAlertState = 'hunting';
+          this.entityMemoryTimer = Math.max(0, this.entityMemoryTimer - dt);
+          this.entityLastKnownX = px;
+          this.entityLastKnownZ = pz;
+          goalX = px;
+          goalZ = pz;
+          moveSpeed = 4.42;
           this.entityMode = 'rush';
         } else {
-          // Player turned off flashlight, stayed quiet, and broke LOS -> investigate last known spot, then patrol escape route!
+          // Sweep toward player's current sector along the escape route
           this.entityAlertState = 'investigating';
-          this.entityMemoryTimer += dt;
-
-          const distToLast = Math.hypot(this.entityLastKnownX - ex, this.entityLastKnownZ - ez);
-          if (distToLast < 1.25 || this.entityMemoryTimer > 3.2) {
-            // Predict escape direction toward shutter4 / corridor / lift
-            if (ez > -200 && !this.world.shutter4.collider.active) {
-              this.entityLastKnownX = 0;
-              this.entityLastKnownZ = -205.4;
-            } else {
-              this.entityLastKnownX = 0;
-              this.entityLastKnownZ = -224.0;
-            }
-            this.entityMemoryTimer = 0;
+          if (pz > -200) {
+            goalX = px;
+            goalZ = pz;
+          } else if (playerInDuct) {
+            goalX = -3.8;
+            goalZ = -210.9;
+          } else {
+            goalX = 0;
+            goalZ = Math.min(pz, -224.0);
           }
-          goalX = this.entityLastKnownX;
-          goalZ = this.entityLastKnownZ;
-          moveSpeed = 2.95;
+          moveSpeed = 3.85;
           this.entityMode = 'stalk';
         }
 
         // 2) Pathfinding vs Direct Steering
-        const directClear = this.hasPathClear(ex, ez, goalX, goalZ, 0.30);
+        const directClear = this.hasPathClear(ex, ez, goalX, goalZ, 0.32);
         const navTarget = directClear
           ? { x: goalX, z: goalZ }
           : this.findSector5NavTarget(ex, ez, goalX, goalZ);
@@ -7287,6 +7391,11 @@ export class HorrorEngine {
         this.world.elevator.doorCollider.active = false;
         this.world.elevator.statusLight.color.setHex(0x22c55e);
         this.world.elevator.statusLight.emissive.setHex(0x22c55e);
+        const elev = this.world.interactables.find((i) => i.id === 'elevator_btn');
+        if (elev) {
+          elev.enabled = true;
+          elev.prompt = '[E] 非常リフトに飛び込む！';
+        }
         this.audio.playGateGrind();
         this.showSubtitle('非常リフトが到着した！急いで中へ飛び込め！', 3.0);
       }
@@ -7299,11 +7408,11 @@ export class HorrorEngine {
     ) {
       this.world.elevator.leftDoor.position.x = Math.max(
         -1.55,
-        this.world.elevator.leftDoor.position.x - dt * 2.8,
+        this.world.elevator.leftDoor.position.x - dt * 3.6,
       );
       this.world.elevator.rightDoor.position.x = Math.min(
         1.55,
-        this.world.elevator.rightDoor.position.x + dt * 2.8,
+        this.world.elevator.rightDoor.position.x + dt * 3.6,
       );
     }
 
@@ -7312,32 +7421,37 @@ export class HorrorEngine {
       this.elevatorCutsceneTimer += dt;
       const t = this.elevatorCutsceneTimer;
 
-      // 1) Auto-dive player smoothly into elevator cabin (0.00s -> 0.55s)
-      const diveT = Math.min(1, t / 0.55);
+      // 1) Auto-dive player smoothly into elevator cabin (0.00s -> 0.58s)
+      const diveT = Math.min(1, t / 0.58);
       const diveEase = 1 - Math.pow(1 - diveT, 3);
       this.playerPos.x = THREE.MathUtils.lerp(this.elevatorDiveStartX, 0, diveEase);
       this.playerPos.z = THREE.MathUtils.lerp(this.elevatorDiveStartZ, -236.25, diveEase);
       this.elevatorDiveYOffset =
-        t < 0.58 ? -Math.sin(diveT * Math.PI) * 0.16 : 0;
+        t < 0.60 ? -Math.sin(diveT * Math.PI) * 0.18 : 0;
 
-      // 2) Turn camera inside cabin: initially align forward into cabin, then whip 180 deg back toward corridor (+Z)
-      const targetYaw = t < 0.45 ? 0 : Math.PI;
-      const targetPitch = t < 0.45 ? -0.04 : 0.05;
+      // 2) Turn camera inside cabin: align forward briefly while diving, then whip 180 deg back toward corridor (+Z)
+      const targetYaw = t < 0.34 ? 0 : Math.PI;
+      const targetPitch = t < 0.34 ? -0.04 : 0.04;
       let dYaw = targetYaw - this.yaw;
       while (dYaw > Math.PI) dYaw -= Math.PI * 2;
       while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-      const turnRate = Math.min(1, dt * (t < 0.45 ? 9.0 : 11.5));
+      const turnRate = Math.min(1, dt * (t < 0.34 ? 9.5 : 11.5));
       this.yaw += dYaw * turnRate;
       this.pitch = THREE.MathUtils.lerp(this.pitch, targetPitch, turnRate);
 
-      // 3) Doors stay open during dive, then grind shut (0.62s -> 2.10s) with dramatic final snap
-      if (t >= 0.62) {
+      // 3) Smoothly finish opening doors if triggered slightly early, then grind shut (0.64s -> 2.18s)
+      if (t < 0.64) {
+        const openT = Math.min(1, t / 0.28);
+        const curOpenAbs = THREE.MathUtils.lerp(this.elevatorDoorStartAbsX, 1.55, openT);
+        this.world.elevator.leftDoor.position.x = -curOpenAbs;
+        this.world.elevator.rightDoor.position.x = curOpenAbs;
+      } else {
         if (!this.elevatorDoorCloseStarted) {
           this.elevatorDoorCloseStarted = true;
           this.audio.playGateGrind();
           this.showSubtitle('扉が閉まり始めた——後ろから佐伯が全速力で突っ込んでくる！！', 2.4);
         }
-        const closeNorm = THREE.MathUtils.clamp((t - 0.62) / 1.48, 0, 1);
+        const closeNorm = THREE.MathUtils.clamp((t - 0.64) / 1.54, 0, 1);
         const doorProgress =
           closeNorm < 0.78
             ? closeNorm * 0.85
@@ -7355,11 +7469,11 @@ export class HorrorEngine {
       }
 
       // 4) Saeki sprints down the corridor straight toward the closing gap, reaching inches outside right before slam!
-      if (t < 2.10) {
-        const rushProgress = THREE.MathUtils.clamp((t - 0.22) / 1.84, 0, 1);
-        const rushEase = Math.pow(rushProgress, 1.18);
+      if (t < 2.18) {
+        const rushProgress = THREE.MathUtils.clamp((t - 0.20) / 1.92, 0, 1);
+        const rushEase = Math.pow(rushProgress, 1.15);
         const curX = THREE.MathUtils.lerp(this.elevatorChaseStartX, 0, rushEase);
-        const curZ = THREE.MathUtils.lerp(this.elevatorChaseStartZ, -234.22, rushEase);
+        const curZ = THREE.MathUtils.lerp(this.elevatorChaseStartZ, -234.18, rushEase);
         this.entity.group.position.set(curX, 0, curZ);
         this.entity.group.lookAt(0, 0, -236.25);
 
@@ -7369,7 +7483,7 @@ export class HorrorEngine {
           this.audio.playFootstep(false, true, true);
         }
 
-        if (t >= 1.66 && !this.elevatorScareFired) {
+        if (t >= 1.70 && !this.elevatorScareFired) {
           this.elevatorScareFired = true;
           this.entityMode = 'jumpscare';
           this.vhsGlitch = 1.15;
@@ -7384,17 +7498,24 @@ export class HorrorEngine {
         this.elevatorDoorSlammed = true;
         this.world.elevator.leftDoor.position.x = -0.56;
         this.world.elevator.rightDoor.position.x = 0.56;
-        this.entity.group.position.set(0, 0, -234.15);
+        this.entity.group.position.set(0, 0, -234.12);
         this.entity.group.lookAt(0, 0, -236.25);
         this.entityMode = 'window_bang';
         this.vhsGlitch = 0.75;
         this.cameraShake = 0.55;
         this.audio.playBreakerSwitch();
         this.audio.playFootstep(false, true, true);
-        this.showSubtitle('間一髪で鉄扉が閉じた……！外で佐伯が扉を叩いている。', 2.0);
+        this.showSubtitle('間一髪で鉄扉が閉じた……！外で佐伯が扉を叩き続けている。', 2.0);
+      } else if (t >= 2.75 && !this.elevatorAscendNotified) {
+        this.elevatorAscendNotified = true;
+        this.cameraShake = 0.22;
+        this.audio.playGateGrind();
+        this.showSubtitle('非常リフトが地上へ向けて上昇を開始した……', 1.8);
+      } else if (t >= 2.75) {
+        this.cameraShake = Math.max(this.cameraShake, 0.08);
       }
 
-      if (this.elevatorCutsceneTimer >= 2.85) {
+      if (this.elevatorCutsceneTimer >= 3.65) {
         this.world.elevator.closing = false;
         this.elevatorDiveYOffset = 0;
         this.applyBrightness();
@@ -7576,6 +7697,9 @@ export class HorrorEngine {
         this.safeRoomPhase === 'walking_away'
       ) {
         return '駅務室の中で奴が歩き去るまで待機しろ';
+      }
+      if (this.world.door2.open) {
+        return '開いた封鎖ゲートから浸水地下トンネルへ進む';
       }
       return this.hasMasterKey
         ? '駅務室を出て奥の封鎖ゲートを解錠する'
@@ -8030,11 +8154,12 @@ export class HorrorEngine {
       }
     }
 
-    // Check auto-dive into elevator cabin as soon as player approaches the arrived lift
+    // Check auto-dive into elevator cabin once doors have visibly slid open
     if (
       this.finalTapeCollected &&
       this.world.elevator.arrived &&
-      this.playerPos.z < -234.15 &&
+      this.world.elevator.leftDoor.position.x <= -1.25 &&
+      this.playerPos.z < -234.25 &&
       Math.abs(this.playerPos.x) < 1.35 &&
       !this.world.elevator.closing
     ) {
@@ -8065,10 +8190,10 @@ export class HorrorEngine {
       this.safeRoomPhase === 'walking_away';
 
     if (this.world.elevator.closing) {
-      this.flashlight.intensity = 76.0;
+      this.flashlight.intensity = 78.0;
       this.cameraFillLight.color.setHex(0xffd6d6);
-      this.cameraFillLight.intensity = 1.8;
-      this.cameraFillLight.distance = 15.0;
+      this.cameraFillLight.intensity = 2.5;
+      this.cameraFillLight.distance = 22.0;
     } else if (this.chaseIntroTimer > 0) {
       this.flashlight.intensity = 76.0;
     } else if (this.flashlightOn && this.battery > 0) {
