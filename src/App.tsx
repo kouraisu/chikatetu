@@ -17,11 +17,27 @@ import {
   ChevronLeft,
   SkipForward,
   AlertTriangle,
+  Globe,
+  SlidersHorizontal,
 } from 'lucide-react';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import {
+  ALL_LOG_IDS,
+  LANGUAGE_OPTIONS,
+  formatTemplate,
+  getAllLocalizedTruthLogs,
+  getBundle,
+  getLocalizedTruthLog,
+  normalizeLanguageCode,
+  type DeathReasonKey,
+  type LanguageCode,
+  type PromptKey,
+  type SubtitleKey,
+  type TruthLogId,
+} from './i18n';
 import './index.css';
 
 // === src/game/types.ts ===
@@ -87,6 +103,8 @@ export interface HudSnapshot {
   substationBreakerPulled: boolean;
   finalTapeCollected: boolean;
   brightness: number;
+  language: LanguageCode;
+  mouseSensitivity: number;
   contextLost: boolean;
   touchMode: boolean;
   mobileSprint: boolean;
@@ -2845,234 +2863,13 @@ export function createElevatorExit(rustTex: THREE.Texture): {
 }
 
 // === src/game/world.ts ===
-export const TRUTH_LOGS: Record<string, TruthLog> = {
-  log0: {
-    id: 'log0',
-    sector: 1,
-    title: '記録00：美咲のボイスメモ（失踪前夜）',
-    timestamp: '2024/11/14 23:18',
-    body: '「兄さんへ。もし私が戻らなかったら旧地下鉄の廃駅を探して。1994年の封鎖事件で消えた保線主任・佐伯さんの家族から『あの日、駅ごと埋められた』と証言を得た。改札の先に降りる。」',
-  },
-  log1: {
-    id: 'log1',
-    sector: 1,
-    title: '記録01：保線主任・佐伯の日誌（1994.11.03）',
-    timestamp: '1994/11/03 01:42',
-    body: '「地下区画の試掘坑が地下空洞に抜けてから、ホームの暗がりに“異常に背の高い男”が立つようになった。……待て、あの作業服の胸札、俺の名前が刻まれている。光に反応して背後に回り込む。」',
-  },
-  log_east: {
-    id: 'log_east',
-    sector: 1,
-    title: '記録01B：東側信号所の取材メモ',
-    timestamp: '2024/11/15 00:08',
-    body: '「線路上を仮設板で渡った先の信号所。壁に1994年11月14日の強制封鎖時刻表が貼られている。上層部は最初から作業員を助ける気がなかったんだ……誰かが線路越しにこちらを見ている。」',
-  },
-  log_train: {
-    id: 'log_train',
-    sector: 2,
-    title: '記録02：放置車両・乗務員の遺留メモ',
-    timestamp: '1994/11/06 00:55',
-    body: '「停電で緊急停車した瞬間、連結扉の向こうから湿った爪音と美咲のカメラと同じ型のシャッター音が聞こえた。車内を抜けて駅務室へ逃げ込めば安全だと誰かが叫んでいたが、誰も戻らなかった。」',
-  },
-  log2: {
-    id: 'log2',
-    sector: 2,
-    title: '記録03：駅務室 緊急無線ログ',
-    timestamp: '1994/11/08 02:19',
-    body: '「指令室へ通じる浸水区画を封鎖した。駅務室は明るくて安全だと思っていた。……違う。監視ガラスの向こうで、佐伯が首を180度折ってこちらを見ている。電球が割れる音がした。」',
-  },
-  log3: {
-    id: 'log3',
-    sector: 3,
-    title: '記録04：浸水区画・美咲の走り書きメモ',
-    timestamp: '2024/11/15 00:41',
-    body: '「足首まで濁った水が溜まっている。暗闇の奥から私の名前を呼ぶ声がするけれど、あれは人間の声帯じゃない。電池が切れそうだ。指令室まであと少し……誰かこの記録を地上へ持って帰って。」',
-  },
-  log_substation: {
-    id: 'log_substation',
-    sector: 4,
-    title: '記録04B：変電所点検日誌（1994.11.09）',
-    timestamp: '1994/11/09 02:48',
-    body: '「西側の試掘坑道で地鳴りが続いてから、変電機器の遮断器が勝手に落ちる。東の補助変電制御室にあるブレーカーを入れ直さない限り、先の試掘連絡坑道の隔壁は開かない……暗がりの試掘坑の奥で、誰かがしゃがんでこちらを見ていた。」',
-  },
-  log_misaki_bag: {
-    id: 'log_misaki_bag',
-    sector: 4,
-    title: '記録04C：美咲のカメラバッグ遺留メモ',
-    timestamp: '2024/11/15 01:04',
-    body: '「バッテリーが切れそうで予備の電池をここに残した。試掘坑の突き当たりには、1994年の工事道具がそのまま錆び付いて残っている。……後ろから湿った呼吸音がする。指令室まであと少し、絶対に逃げる。」',
-  },
-  log_excavation: {
-    id: 'log_excavation',
-    sector: 4,
-    title: '記録04D：試掘坑道 作業班長の手記',
-    timestamp: '1994/11/14 03:15',
-    body: '「上層部は試掘坑の先で“あれ”に遭遇した俺たちごと、コンクリートで生き埋めにして隠蔽する気だ。佐伯主任が止めに指令室へ向かったが、戻ってきた時にはもう背丈も顔も人ではなかった。」',
-  },
-  log_bunker: {
-    id: 'log_bunker',
-    sector: 5,
-    title: '記録05：指令室・緊急脱出手順書',
-    timestamp: '1994/11/12 03:30',
-    body: '「機密テープを持ち出すと全区画の封鎖警報が作動し、脱出通路の隔離シャッターが降下する。壁面の赤灯スイッチで迂回解除するか、左手の保守ダクトへ回り込め。通路右手の高圧蒸気バルブで追跡を足止めできる。」',
-  },
-  log_escape_cam: {
-    id: 'log_escape_cam',
-    sector: 5,
-    title: '記録05B：予備発電室・監視カメラ点検記録',
-    timestamp: '1994/11/14 03:52',
-    body: '「機密テープを抜き取れば必ず全区画の封鎖サイレンが鳴り響く。非常リフトの到着を待つ間に佐伯が距離を詰めてくるが、延長された脱出通路の蒸気バルブと迂回ダクトを使い切れば地上へ逃げ切れるはずだ。」',
-  },
-  final_tape: {
-    id: 'final_tape',
-    sector: 5,
-    title: '記録06：旧地下鉄駅 事故隠蔽極秘テープ（真相）',
-    timestamp: '1994/11/14 04:00',
-    body: '「旧駅区画封鎖完了。生存者なし（公式記録上）。地下空洞の異常に同化した元主任・佐伯および関係者は指令室奥に隔離。……テープ末尾に美咲の声：『兄さん、逃げて！非常リフトを呼んで！』」',
-  },
-};
-
-export const TOTAL_LOGS_COUNT = Object.keys(TRUTH_LOGS).length;
+export const TOTAL_LOGS_COUNT = ALL_LOG_IDS.length;
 
 export function getEndingTier(collectedCount: number): EndingTier {
   if (collectedCount >= TOTAL_LOGS_COUNT) return 'complete';
   if (collectedCount >= 7) return 'truth';
   return 'normal';
 }
-
-export const INTRO_STORY_CARDS: StoryCard[] = [
-  {
-    kicker: 'CASE FILE // 2024.11.14 · 01 / 03',
-    title: '失踪前夜のボイスメモ',
-    body: '妹・美咲は「1994年に封鎖された旧地下鉄駅の真実を追う」と言い残し、深夜の地下へ降りたまま帰らなかった。手元に残されたのは「もし戻らなければ廃駅を探して」という途切れ途切れの録音だけだった。',
-    motif: 'voicemail',
-    accent: 'amber',
-  },
-  {
-    kicker: 'SEALED RECORD // 1994.11.14 · 02 / 03',
-    title: 'コンクリートで塞がれた廃駅',
-    body: '公式には地盤沈下による閉鎖とされたが、当時の保線主任・佐伯と作業員たちは生きたまま地下へ封じ込められたという。錆びた保守扉の奥からは、今も冷たく湿った地下風が吹き上がってくる。',
-    motif: 'gate',
-    accent: 'red',
-  },
-  {
-    kicker: 'CAMERA READY // EXPLORATION NOTE · 03 / 03',
-    title: '暗闇を照らす命綱',
-    body: '懐中電灯の電池消耗は激しく、消灯しても自然には回復しない。不要な場面では明かりを落とし、各区画の予備バッテリーと美咲や作業員の記録を拾い集めながら、電池切れの闇に呑まれる前に地上へ生還せよ。',
-    motif: 'flashlight',
-    accent: 'amber',
-  },
-];
-
-export const ENDING_ARCHIVES: Record<
-  EndingTier,
-  {
-    code: string;
-    label: string;
-    title: string;
-    summary: string;
-    accentClass: string;
-    borderClass: string;
-    cards: StoryCard[];
-  }
-> = {
-  normal: {
-    code: 'ENDING A',
-    label: '通常生還',
-    title: '生還と塗り固められた沈黙',
-    summary:
-      '非常リフトで辛うじて地上へ生還したものの、回収できた記録だけでは1994年の隠蔽工作を証明するには至らなかった。廃駅の立坑は再びコンクリートで封鎖され、美咲の行方も公的には「未解決の失踪」として処理された。',
-    accentClass: 'text-zinc-300',
-    borderClass: 'border-zinc-500/40',
-    cards: [
-      {
-        kicker: 'ENDING A // 通常生還 · 01 / 03',
-        title: '閉じられた地下への扉',
-        body: '非常リフトの重い扉が閉まり、金属を叩きつける衝撃音が遠ざかっていく。地上の夜間搬出口へ這い出したとき、手の中に残っていたのはわずかな記録と極秘テープだけだった。',
-        motif: 'surface_seal',
-        accent: 'zinc',
-      },
-      {
-        kicker: 'ENDING A // 証拠不十分 · 02 / 03',
-        title: '揉み消された調査報告',
-        body: '提出されたテープは「裏付けとなる現場資料が不足し、改変の疑いがある」として却下された。翌日、旧地下鉄駅へ続く保守口には再び厚いコンクリート壁が打設された。',
-        motif: 'gate',
-        accent: 'red',
-      },
-      {
-        kicker: 'ENDING A // 未解明 · 03 / 03',
-        title: 'テープ末尾の残像',
-        body: '再生機を巻き戻すたび、閉まりかけたエレベーターの隙間からこちらを見据える佐伯の瞳と美咲の声だけが浮かび上がる。真相を暴くには、地下に眠る記録がまだ足りなかった。',
-        motif: 'shadow_cam',
-        accent: 'red',
-      },
-    ],
-  },
-  truth: {
-    code: 'ENDING B',
-    label: '真相解明',
-    title: '暴かれた1994年封鎖隠蔽事件',
-    summary:
-      '地下各区画から持ち帰った日誌・変電記録・美咲の取材メモが極秘テープと完全に一致し、30年前の生き埋め隠蔽事件が公に暴かれた。正式な再調査が始まった一方で、すべての謎を回収しきるまでは不穏な影が消えることはなかった。',
-    accentClass: 'text-amber-300',
-    borderClass: 'border-amber-400/45',
-    cards: [
-      {
-        kicker: 'ENDING B // 真相解明 · 01 / 03',
-        title: '泥に塗れた証言の束',
-        body: '非常リフトから地上へ抜け出した時点で、持ち帰った複数の記録が1994年の強制封鎖と作業員たちの最期を克明に裏付けていた。夜明け前、警察と報道機関へ資料が提出される。',
-        motif: 'truth_file',
-        accent: 'amber',
-      },
-      {
-        kicker: 'ENDING B // 再調査決定 · 02 / 03',
-        title: '崩された30年間の嘘',
-        body: '変電所の遮断ログと作業班長の手記が決め手となり、旧駅封鎖の隠蔽工作が報道された。立入禁止区画の封鎖解除と公式の再捜索がようやく動き始める。',
-        motif: 'truth_file',
-        accent: 'emerald',
-      },
-      {
-        kicker: 'ENDING B // 残る空白 · 03 / 03',
-        title: '最後の断片を残して',
-        body: '真相は明るみに出たが、地下にはまだ拾いきれなかった記録がいくつか残されている。深夜、整理した映像の端に背の高い作業服の影が横切り、モニターは静かに砂嵐へ変わった。',
-        motif: 'shadow_cam',
-        accent: 'amber',
-      },
-    ],
-  },
-  complete: {
-    code: 'ENDING C',
-    label: '完全生還',
-    title: '全記録回収：旧地下鉄駅事件 終結',
-    summary:
-      '全12件の記録をひとつも欠かさず地上へ持ち帰ったことで、1994年の封鎖事件と地下空洞の異常の全貌が完全に立証された。突入した特別救助隊によって美咲の生存発信機と遺留品が保護され、最深部の坑道は永久封鎖された。',
-    accentClass: 'text-emerald-300',
-    borderClass: 'border-emerald-400/50',
-    cards: [
-      {
-        kicker: 'ENDING C // 完全生還 · 01 / 03',
-        title: '一点の曇りもない真実',
-        body: '改札から旧指令室に至る全12件の記録をすべて回収し、地上への生還を果たした。保線主任の日誌も、美咲の足取りも、隠蔽を命じた極秘テープもすべてが一本の線で繋がった。',
-        motif: 'truth_file',
-        accent: 'emerald',
-      },
-      {
-        kicker: 'ENDING C // 救助と封滅 · 02 / 03',
-        title: '開かれた最深部の隔離扉',
-        body: '完璧な図面と記録を手にした捜索隊が旧指令室奥の隔離区画へ突入し、微弱な緊急ビーコンを発し続けていた美咲の保護と生還に成功する。地下空洞へ通じる試掘坑は厳重に封滅された。',
-        motif: 'beacon_dawn',
-        accent: 'emerald',
-      },
-      {
-        kicker: 'ENDING C // 真エンディング · 03 / 03',
-        title: '朝光の中のテープ停止音',
-        body: 'VHSの最終フレームに焼き付いたのは、地下の闇ではなく地上出口に差し込む澄んだ朝の光だった。「兄さん、迎えに来てくれてありがとう」——美咲の声とともに、長い記録は静かに幕を閉じた。',
-        motif: 'beacon_dawn',
-        accent: 'emerald',
-      },
-    ],
-  },
-};
 
 export interface FlickerLight {
   light: THREE.PointLight;
@@ -4859,12 +4656,15 @@ export class HorrorEngine {
   private breakerPulled = false;
   private substationBreakerPulled = false;
   private finalTapeCollected = false;
-  private collectedLogs: TruthLog[] = [];
+  private collectedLogIds: TruthLogId[] = [];
   private scareCount = 0;
-  private deathReason = '';
-  private subtitle: string | null = null;
+  private deathReasonKey: DeathReasonKey | null = null;
+  private subtitleState:
+    | { kind: 'key'; key: SubtitleKey }
+    | { kind: 'log'; logId: TruthLogId }
+    | null = null;
   private subtitleTimer = 0;
-  private currentInteractPrompt: string | null = null;
+  private currentInteractId: string | null = null;
   private dustPoints: THREE.Points;
   private dustGeo: THREE.BufferGeometry;
   private dustMat: THREE.PointsMaterial;
@@ -4928,8 +4728,10 @@ export class HorrorEngine {
   private elevatorChaseStartX = 0;
   private elevatorChaseStartZ = -221.5;
 
-  // Visual FX & Brightness state
+  // Visual FX, Brightness, Language & Sensitivity state
   private brightness = 0;
+  private language: LanguageCode = 'ja';
+  private mouseSensitivity = 1.0;
   private vhsGlitch = 0;
   private cameraShake = 0;
   private flashStrength = 0;
@@ -4962,6 +4764,11 @@ export class HorrorEngine {
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.brightness = this.loadSavedBrightness();
+    this.language = this.loadSavedLanguage();
+    this.mouseSensitivity = this.loadSavedMouseSensitivity();
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = this.language;
+    }
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -5186,10 +4993,7 @@ export class HorrorEngine {
     this.audio.unlock();
     this.audio.playFlashlightClick();
     this.phase = 'playing';
-    this.showSubtitle(
-      '「妹・美咲が消えた旧地下鉄の廃駅。左手のロッカー室でヒューズを探し、配電室の電源を入れろ。」',
-      5.5,
-    );
+    this.showSubtitleKey('introDone', 5.5);
     this.requestLockSafe();
     this.pushHud(true);
   }
@@ -5244,9 +5048,9 @@ export class HorrorEngine {
       });
     };
 
-    const dropLogs = (ids: string[]) => {
-      const idSet = new Set(ids);
-      this.collectedLogs = this.collectedLogs.filter((l) => !idSet.has(l.id));
+    const dropLogs = (ids: TruthLogId[]) => {
+      const idSet = new Set<TruthLogId>(ids);
+      this.collectedLogIds = this.collectedLogIds.filter((id) => !idSet.has(id));
     };
 
     const dropScares = (ids: string[]) => {
@@ -5370,9 +5174,9 @@ export class HorrorEngine {
     this.lowBatteryWarned = false;
     this.criticalBatteryWarned = false;
     this.flashlightOn = true;
-    this.subtitle = null;
+    this.subtitleState = null;
     this.subtitleTimer = 0;
-    this.currentInteractPrompt = null;
+    this.currentInteractId = null;
     this.entityVisible = false;
     this.entity.group.visible = false;
     this.entityTimer = 0;
@@ -5391,7 +5195,7 @@ export class HorrorEngine {
     this.elevatorDoorSlammed = false;
     this.elevatorAscendNotified = false;
     this.chaseIntroTimer = 0;
-    this.deathReason = '';
+    this.deathReasonKey = null;
     this.entityChaseActive = this.finalTapeCollected;
     this.entityLastKnownX = this.playerPos.x;
     this.entityLastKnownZ = this.playerPos.z;
@@ -5470,6 +5274,52 @@ export class HorrorEngine {
     this.pushHud(true);
   }
 
+  public setLanguage(code: LanguageCode): void {
+    const normalized = normalizeLanguageCode(code);
+    this.language = normalized;
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = normalized;
+    }
+    try {
+      window.localStorage.setItem('subway_vhs_language', normalized);
+    } catch {
+      // Ignore storage restrictions
+    }
+    this.pushHud(true);
+  }
+
+  private loadSavedLanguage(): LanguageCode {
+    try {
+      const raw = window.localStorage.getItem('subway_vhs_language');
+      return normalizeLanguageCode(raw);
+    } catch {
+      return 'ja';
+    }
+  }
+
+  public setMouseSensitivity(value: number): void {
+    const clamped = THREE.MathUtils.clamp(Math.round(value * 10) / 10, 0.3, 2.5);
+    this.mouseSensitivity = clamped;
+    try {
+      window.localStorage.setItem('subway_vhs_sensitivity', clamped.toFixed(1));
+    } catch {
+      // Ignore storage restrictions
+    }
+    this.pushHud(true);
+  }
+
+  private loadSavedMouseSensitivity(): number {
+    try {
+      const raw = window.localStorage.getItem('subway_vhs_sensitivity');
+      if (raw === null) return 1.0;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return 1.0;
+      return THREE.MathUtils.clamp(Math.round(parsed * 10) / 10, 0.3, 2.5);
+    } catch {
+      return 1.0;
+    }
+  }
+
   public setBrightness(value: number): void {
     const clamped = THREE.MathUtils.clamp(Math.round(value / 5) * 5, -30, 45);
     this.brightness = clamped;
@@ -5545,8 +5395,8 @@ export class HorrorEngine {
     ) {
       return;
     }
-    this.yaw -= dx * 0.0068;
-    this.pitch -= dy * 0.0052;
+    this.yaw -= dx * 0.0068 * this.mouseSensitivity;
+    this.pitch -= dy * 0.0052 * this.mouseSensitivity;
     this.pitch = THREE.MathUtils.clamp(this.pitch, -1.25, 1.25);
   }
 
@@ -5563,7 +5413,7 @@ export class HorrorEngine {
     if (this.battery <= 0) {
       this.flashlightOn = false;
       this.audio.playFlashlightClick();
-      this.showSubtitle('バッテリーが完全に切れている……！予備電池を探せ！', 2.4);
+      this.showSubtitleKey('batteryEmptyClick', 2.4);
       this.pushHud(true);
       return;
     }
@@ -5622,11 +5472,12 @@ export class HorrorEngine {
     this.breakerPulled = false;
     this.substationBreakerPulled = false;
     this.finalTapeCollected = false;
-    this.collectedLogs = [];
+    this.collectedLogIds = [];
     this.scareCount = 0;
-    this.deathReason = '';
-    this.subtitle = null;
+    this.deathReasonKey = null;
+    this.subtitleState = null;
     this.subtitleTimer = 0;
+    this.currentInteractId = null;
     this.triggeredScares.clear();
 
     this.entityVisible = false;
@@ -5817,7 +5668,7 @@ export class HorrorEngine {
       this.resumeGame();
     } else if (
       this.phase === 'title' &&
-      !(e.target instanceof HTMLInputElement) &&
+      !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) &&
       (e.code === 'Enter' || e.code === 'Space')
     ) {
       e.preventDefault();
@@ -5858,7 +5709,7 @@ export class HorrorEngine {
       return;
     }
     if (performance.now() - this.lastTouchAt < 800) return;
-    const sensitivity = 0.0023;
+    const sensitivity = 0.0023 * this.mouseSensitivity;
     if (this.pointerLocked) {
       this.yaw -= e.movementX * sensitivity;
       this.pitch -= e.movementY * sensitivity;
@@ -5868,8 +5719,8 @@ export class HorrorEngine {
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      this.yaw -= dx * 0.0042;
-      this.pitch -= dy * 0.0036;
+      this.yaw -= dx * 0.0042 * this.mouseSensitivity;
+      this.pitch -= dy * 0.0036 * this.mouseSensitivity;
       this.pitch = THREE.MathUtils.clamp(this.pitch, -1.25, 1.25);
     }
   }
@@ -5877,10 +5728,41 @@ export class HorrorEngine {
   // =========================================================================
   // Interactions & Story Beats
   // =========================================================================
-  private showSubtitle(text: string, duration = 4.5): void {
-    this.subtitle = text;
+  private showSubtitleKey(key: SubtitleKey, duration = 4.5): void {
+    this.subtitleState = { kind: 'key', key };
     this.subtitleTimer = duration;
     this.pushHud(true);
+  }
+
+  private showLogSubtitle(logId: TruthLogId, duration = 6.5): void {
+    this.subtitleState = { kind: 'log', logId };
+    this.subtitleTimer = duration;
+    this.pushHud(true);
+  }
+
+  private getResolvedSubtitle(): string | null {
+    if (!this.subtitleState) return null;
+    if (this.subtitleState.kind === 'log') {
+      const log = getLocalizedTruthLog(this.language, this.subtitleState.logId);
+      return `${log.title} — ${log.body}`;
+    }
+    return getBundle(this.language).subtitles[this.subtitleState.key];
+  }
+
+  private getInteractPromptText(itemId: string | null): string | null {
+    if (!itemId) return null;
+    const prompts = getBundle(this.language).prompts;
+    if (itemId.startsWith('battery')) return prompts.battery;
+    if (itemId === 'breaker') {
+      return this.hasMainFuse ? prompts.breaker_ready : prompts.breaker_need;
+    }
+    if (itemId === 'elevator_btn') {
+      return this.world.elevator.arrived
+        ? prompts.elevator_board
+        : prompts.elevator_call;
+    }
+    const key = itemId as PromptKey;
+    return prompts[key] ?? null;
   }
 
   private tryInteract(): void {
@@ -5918,22 +5800,14 @@ export class HorrorEngine {
     this.audio.playPickup();
     const fItem = this.world.interactables.find((i) => i.id === 'main_fuse');
     if (fItem) fItem.enabled = false;
-    const bItem = this.world.interactables.find((i) => i.id === 'breaker');
-    if (bItem) bItem.prompt = '[E] 主電源ブレーカーを入れる';
 
-    this.showSubtitle(
-      '「主電源用ヒューズ」を入手した。奥の配電室でブレーカーを入れろ。',
-      4.2,
-    );
+    this.showSubtitleKey('fusePicked', 4.2);
   }
 
   private handlePullBreaker(): void {
     if (!this.hasMainFuse) {
       this.audio.playFlashlightClick();
-      this.showSubtitle(
-        'ヒューズが抜かれている。北側の作業員ロッカー室を探せ。',
-        3.8,
-      );
+      this.showSubtitleKey('breakerNeedFuse', 3.8);
       return;
     }
 
@@ -5951,10 +5825,7 @@ export class HorrorEngine {
     const bItem = this.world.interactables.find((i) => i.id === 'breaker');
     if (bItem) bItem.enabled = false;
 
-    this.showSubtitle(
-      '主電源復旧。……連絡通路のシャッターが開いた。背後から物音がする。',
-      4.5,
-    );
+    this.showSubtitleKey('breakerRestored', 4.5);
     // Arm look-behind scare inside the breaker wing!
     this.pendingBreakerScare = true;
   }
@@ -6002,10 +5873,7 @@ export class HorrorEngine {
     this.entityMode = 'rush';
     this.entityTimer = 99;
 
-    this.showSubtitle(
-      '「マスターキー」入手——入口から佐伯が猛スピードで突っ込んでくる！！ 扉横のボタン([E])で急いで閉めろ！！',
-      4.8,
-    );
+    this.showSubtitleKey('keyPickedAmbush', 4.8);
   }
 
   private handleToggleOfficeDoor(): void {
@@ -6039,13 +5907,13 @@ export class HorrorEngine {
 
     this.safeRoomPhase = 'banging_door';
     this.safeRoomTimer = 1.65;
-    this.showSubtitle('間に合った……！閉ざされた扉のすぐ外まで迫っている！！', 3.0);
+    this.showSubtitleKey('officeDoorClosed', 3.0);
   }
 
   private handleOpenDoor2(): void {
     if (!this.hasMasterKey) {
       this.audio.playFlashlightClick();
-      this.showSubtitle('施錠されている。駅務室のマスターキーが必要だ。', 3.0);
+      this.showSubtitleKey('door2NeedKey', 3.0);
       return;
     }
     this.hasMasterKey = false;
@@ -6054,7 +5922,7 @@ export class HorrorEngine {
     this.world.door2.collider.active = false;
     const d2 = this.world.interactables.find((i) => i.id === 'door2_lock');
     if (d2) d2.enabled = false;
-    this.showSubtitle('浸水区画への隔壁が開いた。足元の水音に気をつけろ。', 4.0);
+    this.showSubtitleKey('door2Opened', 4.0);
   }
 
   private handleOpenDoor3(): void {
@@ -6063,10 +5931,7 @@ export class HorrorEngine {
     this.world.door3.collider.active = false;
     const d3 = this.world.interactables.find((i) => i.id === 'door3_lock');
     if (d3) d3.enabled = false;
-    this.showSubtitle(
-      '旧地下変電所へ到達。西の試掘坑道と東の補助変電制御室を調べ、電力を復旧させろ。',
-      5.0,
-    );
+    this.showSubtitleKey('door3Opened', 5.0);
   }
 
   private handlePullSubstationBreaker(): void {
@@ -6079,19 +5944,13 @@ export class HorrorEngine {
     this.audio.playBreakerSwitch();
     const sb = this.world.interactables.find((i) => i.id === 'substation_breaker');
     if (sb) sb.enabled = false;
-    this.showSubtitle(
-      '補助変電ブレーカーを投入した！南側の試掘連絡坑道の隔壁が開くようになった。',
-      4.5,
-    );
+    this.showSubtitleKey('substationBreakerPulled', 4.5);
   }
 
   private handleOpenDoor4(): void {
     if (!this.substationBreakerPulled) {
       this.audio.playFlashlightClick();
-      this.showSubtitle(
-        '電力が遮断されている。東側の補助変電制御室でブレーカーを投入しろ。',
-        3.5,
-      );
+      this.showSubtitleKey('door4NeedBreaker', 3.5);
       return;
     }
     this.audio.playGateGrind();
@@ -6099,22 +5958,19 @@ export class HorrorEngine {
     this.world.door4.collider.active = false;
     const d4 = this.world.interactables.find((i) => i.id === 'door4_lock');
     if (d4) d4.enabled = false;
-    this.showSubtitle(
-      '試掘連絡坑道の隔壁が開いた。この通路を抜けた最深部に旧指令室がある。',
-      4.5,
-    );
+    this.showSubtitleKey('door4Opened', 4.5);
   }
 
   private handlePickupLog(logId: string): void {
-    const log = TRUTH_LOGS[logId];
-    if (!log) return;
+    if (!ALL_LOG_IDS.includes(logId as TruthLogId)) return;
+    const typedId = logId as TruthLogId;
     this.audio.playPickup();
-    const item = this.world.interactables.find((i) => i.id === logId);
+    const item = this.world.interactables.find((i) => i.id === typedId);
     if (item) item.enabled = false;
-    if (!this.collectedLogs.some((l) => l.id === log.id)) {
-      this.collectedLogs.push(log);
+    if (!this.collectedLogIds.includes(typedId)) {
+      this.collectedLogIds.push(typedId);
     }
-    this.showSubtitle(`${log.title} — ${log.body}`, 6.5);
+    this.showLogSubtitle(typedId, 6.5);
   }
 
   private handlePickupBattery(id: string, obj: THREE.Object3D): void {
@@ -6131,9 +5987,9 @@ export class HorrorEngine {
     if (wasDepleted) {
       this.flashlightOn = true;
       this.audio.playFlashlightClick();
-      this.showSubtitle('間一髪で予備バッテリーを装填した！暗闇の気配が遠ざかる……', 3.4);
+      this.showSubtitleKey('batteryPickedCritical', 3.4);
     } else {
-      this.showSubtitle('予備バッテリーを装填した（電池残量回復）。', 3.0);
+      this.showSubtitleKey('batteryPickedNormal', 3.0);
     }
   }
 
@@ -6200,10 +6056,7 @@ export class HorrorEngine {
     this.scareCount += 1;
     this.sirenTimer = 0.2;
 
-    this.showSubtitle(
-      '封鎖警報発令！入口側に佐伯が出現——南のシャッターが開いた！蒸気バルブと迂回ダクトを使い非常リフトへ逃げろ！',
-      6.5,
-    );
+    this.showSubtitleKey('finalTapePicked', 6.5);
   }
 
   private handlePullSteamValve(): void {
@@ -6220,7 +6073,7 @@ export class HorrorEngine {
       this.entityMode = 'window_bang';
       this.vhsGlitch = 0.55;
       this.cameraShake = 0.25;
-      this.showSubtitle('高圧蒸気が噴き出した！異形が怯んでいるうちに先へ走れ！', 3.5);
+      this.showSubtitleKey('steamUsed', 3.5);
     }
   }
 
@@ -6236,7 +6089,7 @@ export class HorrorEngine {
     const sw = this.world.interactables.find((i) => i.id === 'escape_switch');
     if (sw) sw.enabled = false;
 
-    this.showSubtitle('緊急隔離シャッター開放！奥の非常リフトを呼び出せ！', 3.5);
+    this.showSubtitleKey('escapeSwitchPulled', 3.5);
   }
 
   private handleTriggerElevator(): void {
@@ -6250,7 +6103,7 @@ export class HorrorEngine {
       this.audio.playSwitchClick();
       const elev = this.world.interactables.find((i) => i.id === 'elevator_btn');
       if (elev) elev.enabled = false;
-      this.showSubtitle('非常リフトを呼び出した！到着まで1.8秒——背後を警戒しろ！', 2.2);
+      this.showSubtitleKey('elevatorCalled', 2.2);
       return;
     }
 
@@ -6261,7 +6114,7 @@ export class HorrorEngine {
       this.virtualMoveX = 0;
       this.virtualMoveY = 0;
       this.mobileSprint = false;
-      this.currentInteractPrompt = null;
+      this.currentInteractId = null;
 
       this.elevatorCutsceneTimer = 0;
       this.elevatorScareFired = false;
@@ -6304,7 +6157,7 @@ export class HorrorEngine {
       const elev = this.world.interactables.find((i) => i.id === 'elevator_btn');
       if (elev) elev.enabled = false;
       this.audio.playFootstep(false, true, false);
-      this.showSubtitle('非常リフトへ飛び込んだ！', 1.8);
+      this.showSubtitleKey('elevatorBoarded', 1.8);
     }
   }
 
@@ -6731,38 +6584,23 @@ export class HorrorEngine {
     // Story beat monologues on entering deeper sectors
     if (!this.triggeredScares.has('story_train') && this.playerPos.z < -34.5) {
       this.triggeredScares.add('story_train');
-      this.showSubtitle(
-        '美咲の足跡は停止した廃車両の中へ続いている……車内の座席に何か落ちている。',
-        4.5,
-      );
+      this.showSubtitleKey('storyTrain', 4.5);
     }
     if (!this.triggeredScares.has('story_tunnel') && this.playerPos.z < -78.5) {
       this.triggeredScares.add('story_tunnel');
-      this.showSubtitle(
-        '冷たい濁水が足元を濡らす。……遠くから誰かの名前を呼ぶような掠れた声が響く。',
-        4.5,
-      );
+      this.showSubtitleKey('storyTunnel', 4.5);
     }
     if (!this.triggeredScares.has('story_substation') && this.playerPos.z < -119.5) {
       this.triggeredScares.add('story_substation');
-      this.showSubtitle(
-        '旧地下変電所に到達。西の試掘坑道と東の補助変電制御室を調べ、連絡坑道の隔壁を開けろ。',
-        5.0,
-      );
+      this.showSubtitleKey('storySubstation', 5.0);
     }
     if (!this.triggeredScares.has('story_excavation') && this.playerPos.z < -147.5) {
       this.triggeredScares.add('story_excavation');
-      this.showSubtitle(
-        '湿った試掘連絡坑道に入った……暗がりの奥から鉄を引きずるような音が近づいてくる。',
-        4.6,
-      );
+      this.showSubtitleKey('storyExcavation', 4.6);
     }
     if (!this.triggeredScares.has('story_bunker') && this.playerPos.z < -177.5) {
       this.triggeredScares.add('story_bunker');
-      this.showSubtitle(
-        '最深部「旧指令室」へ到達。手順書と中央の機密テープを回収し、美咲が最後に見た真相を暴け。',
-        4.8,
-      );
+      this.showSubtitleKey('storyBunker', 4.8);
     }
 
     // Scare 1: Distant figure under flickering lamp on Sector 1 platform (vanishes after 1.05s in view)
@@ -6852,7 +6690,7 @@ export class HorrorEngine {
           this.vhsGlitch = 0.78;
           this.audio.playGlitchBurst(0.32, 0.36);
           this.scareCount += 1;
-          this.showSubtitle('廃車両の窓ガラス越しに誰かが貼り付いている……！', 3.2);
+          this.showSubtitleKey('scareWindowPeek', 3.2);
         },
       });
     }
@@ -6890,7 +6728,7 @@ export class HorrorEngine {
 
       if (playerDist < 1.32) {
         this.safeRoomPhase = 'done';
-        this.triggerFatalJumpscare('旧駅務室の扉を閉め切れず、襲来した佐伯に捕獲された');
+        this.triggerFatalJumpscare('officeAmbush');
       }
     } else if (this.safeRoomPhase === 'banging_door') {
       const ex = this.entity.group.position.x;
@@ -6920,14 +6758,14 @@ export class HorrorEngine {
           this.flashStrength = 0.85;
           this.audio.playJumpScare('extreme');
           this.scareCount += 1;
-          this.showSubtitle('扉を激しく叩きつけている！！ 閉めなければ危なかった……', 3.0);
+          this.showSubtitleKey('scareDoorBang', 3.0);
         }
 
         this.safeRoomTimer -= dt;
         if (this.safeRoomTimer <= 0) {
           this.safeRoomPhase = 'stalking_glass';
           this.safeRoomTimer = 2.4;
-          this.showSubtitle('監視ガラスの外側へ回り込んでいる……息を潜めろ！', 2.8);
+          this.showSubtitleKey('scareStalkGlass', 2.8);
         }
       }
     } else if (this.safeRoomPhase === 'stalking_glass') {
@@ -6955,7 +6793,7 @@ export class HorrorEngine {
       this.safeRoomTimer -= dt;
       if (this.safeRoomTimer <= 0) {
         this.safeRoomPhase = 'walking_away';
-        this.showSubtitle('……奴は監視ガラスから離れ、先の浸水トンネルの方へ歩き出した。', 3.5);
+        this.showSubtitleKey('scareWalkingAway', 3.5);
       }
     } else if (this.safeRoomPhase === 'walking_away') {
       const ex = this.entity.group.position.x;
@@ -6995,7 +6833,7 @@ export class HorrorEngine {
         this.world.officeLamp.bulbMat.emissiveIntensity = 0;
 
         this.safeRoomPhase = 'done';
-        this.showSubtitle('足音が先の暗闇へ消えた……駅務室の扉が開いた。先へ進もう。', 4.0);
+        this.showSubtitleKey('scareOfficeOpen', 4.0);
       }
     }
 
@@ -7023,7 +6861,7 @@ export class HorrorEngine {
           this.cameraShake = 0.3;
           this.audio.playJumpScare('medium');
           this.scareCount += 1;
-          this.showSubtitle('保守配管の奥にも佐伯の影が待ち構えている！', 3.0);
+          this.showSubtitleKey('scareGalleryPeek', 3.0);
         },
       });
     }
@@ -7078,7 +6916,7 @@ export class HorrorEngine {
             this.tunnelAmbushLurking = true;
             this.entityMode = 'stalk';
             this.audio.playGlitchBurst(0.22, 0.25);
-            this.showSubtitle('……真後ろの氷水に、誰かの荒い息遣いが張り付いている。', 2.8);
+            this.showSubtitleKey('scareTunnelBreath', 2.8);
           }
         } else {
           // Hold ground behind player (never backs away if player walks backward into it!)
@@ -7142,7 +6980,7 @@ export class HorrorEngine {
           this.flashStrength = 0.65;
           this.audio.playJumpScare('medium');
           this.scareCount += 1;
-          this.showSubtitle('試掘坑道の入口に佐伯が立っている！！', 3.0);
+          this.showSubtitleKey('scareBoreholePeek', 3.0);
         },
       });
     }
@@ -7177,10 +7015,8 @@ export class HorrorEngine {
           this.cameraShake = 0.32;
           this.audio.playGlitchBurst(0.35, 0.4);
           this.scareCount += 1;
-          this.showSubtitle(
-            this.flashlightOn
-              ? '連絡坑道の奥で佐伯が光を嫌うように身悶えしている……！'
-              : '暗闇に紛れて佐伯が目の前まで迫っていた！！',
+          this.showSubtitleKey(
+            this.flashlightOn ? 'scarePassageLight' : 'scarePassageDark',
             3.0,
           );
         },
@@ -7320,7 +7156,7 @@ export class HorrorEngine {
 
         // Caught by entity -> Fatal Jump Scare!
         if (playerDist < 1.2) {
-          this.triggerFatalJumpscare('最深部からの逃走中に異形（佐伯）に捕獲された');
+          this.triggerFatalJumpscare('chaseCaught');
         }
       }
     } else if (
@@ -7374,9 +7210,7 @@ export class HorrorEngine {
         this.entityStalkerActive = false;
         this.clearActiveScareState();
         this.triggerFatalJumpscare(
-          this.entityChaseActive
-            ? '最深部からの逃走中に異形（佐伯）に捕獲された'
-            : '暗闇の中で出現した佐伯に触れてしまい、即座に襲われた。',
+          this.entityChaseActive ? 'chaseCaught' : 'darkTouch',
         );
         return;
       }
@@ -7394,10 +7228,9 @@ export class HorrorEngine {
         const elev = this.world.interactables.find((i) => i.id === 'elevator_btn');
         if (elev) {
           elev.enabled = true;
-          elev.prompt = '[E] 非常リフトに飛び込む！';
         }
         this.audio.playGateGrind();
-        this.showSubtitle('非常リフトが到着した！急いで中へ飛び込め！', 3.0);
+        this.showSubtitleKey('elevatorArrived', 3.0);
       }
     }
 
@@ -7449,7 +7282,7 @@ export class HorrorEngine {
         if (!this.elevatorDoorCloseStarted) {
           this.elevatorDoorCloseStarted = true;
           this.audio.playGateGrind();
-          this.showSubtitle('扉が閉まり始めた——後ろから佐伯が全速力で突っ込んでくる！！', 2.4);
+          this.showSubtitleKey('elevatorDoorClosing', 2.4);
         }
         const closeNorm = THREE.MathUtils.clamp((t - 0.64) / 1.54, 0, 1);
         const doorProgress =
@@ -7505,12 +7338,12 @@ export class HorrorEngine {
         this.cameraShake = 0.55;
         this.audio.playBreakerSwitch();
         this.audio.playFootstep(false, true, true);
-        this.showSubtitle('間一髪で鉄扉が閉じた……！外で佐伯が扉を叩き続けている。', 2.0);
+        this.showSubtitleKey('elevatorDoorSlammed', 2.0);
       } else if (t >= 2.75 && !this.elevatorAscendNotified) {
         this.elevatorAscendNotified = true;
         this.cameraShake = 0.22;
         this.audio.playGateGrind();
-        this.showSubtitle('非常リフトが地上へ向けて上昇を開始した……', 1.8);
+        this.showSubtitleKey('elevatorAscending', 1.8);
       } else if (t >= 2.75) {
         this.cameraShake = Math.max(this.cameraShake, 0.08);
       }
@@ -7528,16 +7361,16 @@ export class HorrorEngine {
     }
   }
 
-  private triggerFatalJumpscare(reason: string): void {
+  private triggerFatalJumpscare(reasonKey: DeathReasonKey): void {
     this.phase = 'jumpscare_dead';
-    this.deathReason = reason;
+    this.deathReasonKey = reasonKey;
     this.entityChaseActive = false;
     this.heldKeys.clear();
     this.virtualMoveX = 0;
     this.virtualMoveY = 0;
     this.mobileSprint = false;
-    this.subtitle = null;
-    this.currentInteractPrompt = null;
+    this.subtitleState = null;
+    this.currentInteractId = null;
     this.jumpscareHoldTimer = 1.35;
     this.vhsGlitch = 1.25;
     this.cameraShake = 1.15;
@@ -7678,72 +7511,42 @@ export class HorrorEngine {
   }
 
   private getObjectiveText(): string {
+    const obj = getBundle(this.language).objectives;
     const s = this.getCurrentSector();
     if (s === 1) {
-      if (!this.hasMainFuse) {
-        return '左手の作業員ロッカー室で主電源ヒューズを探す';
-      }
-      return this.breakerPulled
-        ? '開いた連絡通路シャッターから先へ進む'
-        : '南側の配電室でヒューズを使いブレーカーを入れる';
+      if (!this.hasMainFuse) return obj.s1FindFuse;
+      return this.breakerPulled ? obj.s1GoShutter : obj.s1PullBreaker;
     }
     if (s === 2) {
-      if (this.safeRoomPhase === 'rushing_in') {
-        return '【緊急】扉横のボタン([E])で駅務室の扉を今すぐ閉めろ！';
-      }
+      if (this.safeRoomPhase === 'rushing_in') return obj.s2CloseOfficeDoor;
       if (
         this.safeRoomPhase === 'banging_door' ||
         this.safeRoomPhase === 'stalking_glass' ||
         this.safeRoomPhase === 'walking_away'
       ) {
-        return '駅務室の中で奴が歩き去るまで待機しろ';
+        return obj.s2WaitOffice;
       }
-      if (this.world.door2.open) {
-        return '開いた封鎖ゲートから浸水地下トンネルへ進む';
-      }
-      return this.hasMasterKey
-        ? '駅務室を出て奥の封鎖ゲートを解錠する'
-        : '車両または保守通路を抜けて旧駅務室で鍵を探す';
+      if (this.world.door2.open) return obj.s2GoTunnel;
+      return this.hasMasterKey ? obj.s2UnlockGate : obj.s2FindKey;
     }
     if (s === 3) {
-      return '浸水トンネルを抜け「旧地下変電所」へ進む';
+      return obj.s3CrossTunnel;
     }
     if (s === 4) {
-      if (!this.substationBreakerPulled) {
-        return '東の補助変電制御室でブレーカーを投入する（西の試掘坑道も探索可）';
-      }
-      return !this.world.door4.open
-        ? '南側の試掘連絡坑道隔壁を開放する'
-        : '試掘連絡坑道を抜け最深部「旧指令室」へ進む';
+      if (!this.substationBreakerPulled) return obj.s4PullBreaker;
+      return !this.world.door4.open ? obj.s4OpenDoor4 : obj.s4GoBunker;
     }
-    if (!this.finalTapeCollected) {
-      return '指令室中央の機密記録テープを回収する';
-    }
+    if (!this.finalTapeCollected) return obj.s5CollectTape;
     if (!this.world.escapeSwitch.pulled && this.playerPos.z > -213.0) {
-      return '迂回レバーか保守ダクトで隔離区画を抜けろ（蒸気で足止め可）';
+      return obj.s5EscapeIsolation;
     }
-    if (this.world.elevator.waiting) {
-      return '非常リフト到着待機中…… 背後を警戒しろ！';
-    }
-    if (this.world.elevator.arrived) {
-      return '非常リフトの扉が開いた！奥へ飛び込め！';
-    }
-    return '最奥の非常リフトを呼び出して地上へ脱出しろ！';
+    if (this.world.elevator.waiting) return obj.s5WaitElevator;
+    if (this.world.elevator.arrived) return obj.s5BoardElevator;
+    return obj.s5CallElevator;
   }
 
   private getSectorName(s: SectorId): string {
-    switch (s) {
-      case 1:
-        return 'SECTOR 01 // 旧ホーム・改札区画';
-      case 2:
-        return 'SECTOR 02 // 放置車両・旧駅務室';
-      case 3:
-        return 'SECTOR 03 // 浸水地下トンネル';
-      case 4:
-        return 'SECTOR 04 // 旧地下変電所・試掘坑道';
-      case 5:
-        return 'SECTOR 05 // 最深部・旧指令室';
-    }
+    return getBundle(this.language).sectors[s];
   }
 
   // =========================================================================
@@ -8048,7 +7851,7 @@ export class HorrorEngine {
     if (this.subtitleTimer > 0) {
       this.subtitleTimer -= dt;
       if (this.subtitleTimer <= 0) {
-        this.subtitle = null;
+        this.subtitleState = null;
       }
     }
 
@@ -8082,8 +7885,9 @@ export class HorrorEngine {
       }
     } else {
       // Optional keyboard look fallback (ArrowLeft / ArrowRight)
-      if (this.heldKeys.has('ArrowLeft')) this.yaw += 1.95 * dt;
-      if (this.heldKeys.has('ArrowRight')) this.yaw -= 1.95 * dt;
+      const arrowLookSpeed = 1.95 * THREE.MathUtils.clamp(this.mouseSensitivity, 0.4, 2.2);
+      if (this.heldKeys.has('ArrowLeft')) this.yaw += arrowLookSpeed * dt;
+      if (this.heldKeys.has('ArrowRight')) this.yaw -= arrowLookSpeed * dt;
 
       // Movement input (Keyboard + Virtual Analog Stick)
       let moveF = this.virtualMoveY;
@@ -8203,18 +8007,12 @@ export class HorrorEngine {
       if (this.battery <= 20 && this.battery > 0 && !this.lowBatteryWarned) {
         this.lowBatteryWarned = true;
         this.audio.playGlitchBurst(0.18, 0.25);
-        this.showSubtitle(
-          '懐中電灯の電池が少ない（20%以下）。不要時はライトを消し、予備電池を探せ！',
-          3.4,
-        );
+        this.showSubtitleKey('lowBattery20', 3.4);
       }
       if (this.battery <= 10 && this.battery > 0 && !this.criticalBatteryWarned) {
         this.criticalBatteryWarned = true;
         this.audio.playBulbPop();
-        this.showSubtitle(
-          '電池残量危険（10%以下）！0%になると暗闇の奥から奴に襲われる……！',
-          3.4,
-        );
+        this.showSubtitleKey('criticalBattery10', 3.4);
       }
 
       if (this.battery > 0) {
@@ -8251,10 +8049,7 @@ export class HorrorEngine {
         this.cameraShake = 0.35;
         this.flashColor = 'red';
         this.flashStrength = 0.55;
-        this.showSubtitle(
-          'バッテリー残量0%——完全な暗闇の中、背後から佐伯の重い足音が急速に迫ってくる！！',
-          3.6,
-        );
+        this.showSubtitleKey('batteryZero', 3.6);
         this.pushHud(true);
       } else {
         this.batteryOutTimer = Math.max(0, this.batteryOutTimer - dt);
@@ -8273,9 +8068,7 @@ export class HorrorEngine {
         }
         if (this.batteryOutTimer <= 0) {
           this.audio.setTension(1, true);
-          this.triggerFatalJumpscare(
-            '懐中電灯のバッテリーが0%になり、完全な暗闇の中で佐伯に襲撃された。',
-          );
+          this.triggerFatalJumpscare('batteryOut');
           return;
         }
       }
@@ -8312,16 +8105,16 @@ export class HorrorEngine {
       .addScaledVector(_vec3C, 6.0);
 
     // Update interact prompt
-    const prevPrompt = this.currentInteractPrompt;
+    const prevInteractId = this.currentInteractId;
     const nearest = this.findNearestInteractable();
-    this.currentInteractPrompt = nearest ? nearest.prompt : null;
+    this.currentInteractId = nearest ? nearest.id : null;
 
     // Update VHS Post-Processing Uniforms
     const glitchTotal = Math.max(this.vhsGlitch, proximityTension * 0.35);
     this.updateVhsUniforms(glitchTotal);
 
     // Sync immediately on prompt change, otherwise throttle HUD polling (~5.5fps)
-    if (prevPrompt !== this.currentInteractPrompt) {
+    if (prevInteractId !== this.currentInteractId) {
       this.pushHud(true);
     } else if (this.elapsed - this.lastHudPush > 0.18) {
       this.pushHud(false);
@@ -8363,11 +8156,15 @@ export class HorrorEngine {
       flashlightOn: this.flashlightOn,
       muted: this.audio.isMuted(),
       pointerLocked: this.pointerLocked,
-      interactPrompt: this.currentInteractPrompt,
-      subtitle: this.subtitle,
-      collectedLogs: [...this.collectedLogs],
+      interactPrompt: this.getInteractPromptText(this.currentInteractId),
+      subtitle: this.getResolvedSubtitle(),
+      collectedLogs: this.collectedLogIds.map((id) =>
+        getLocalizedTruthLog(this.language, id),
+      ),
       scareCount: this.scareCount,
-      deathReason: this.deathReason,
+      deathReason: this.deathReasonKey
+        ? getBundle(this.language).deaths[this.deathReasonKey]
+        : '',
       flashStrength: this.flashStrength,
       flashColor: this.flashColor,
       hasMainFuse: this.hasMainFuse,
@@ -8376,6 +8173,8 @@ export class HorrorEngine {
       substationBreakerPulled: this.substationBreakerPulled,
       finalTapeCollected: this.finalTapeCollected,
       brightness: this.brightness,
+      language: this.language,
+      mouseSensitivity: this.mouseSensitivity,
       contextLost: this.contextLost,
       touchMode: this.touchMode,
       mobileSprint: this.mobileSprint,
@@ -8569,6 +8368,7 @@ export function MobileControls({ engineRef, hud }: MobileControlsProps) {
   };
 
   const hasInteract = Boolean(hud.interactPrompt);
+  const ui = getBundle(hud.language).ui;
 
   return (
     <>
@@ -8591,7 +8391,7 @@ export function MobileControls({ engineRef, hud }: MobileControlsProps) {
           onTouchEnd={handleStickTouchEnd}
           onTouchCancel={handleStickTouchEnd}
           className="pointer-events-auto relative flex h-28 w-28 touch-none items-center justify-center rounded-full border border-white/25 bg-[#08090b]/60 [@media(max-height:500px)]:h-24 [@media(max-height:500px)]:w-24"
-          aria-label="移動スティック"
+          aria-label={ui.mobileStickAria}
         >
           <div className="pointer-events-none absolute inset-x-5 top-1/2 h-px -translate-y-1/2 bg-white/15" />
           <div className="pointer-events-none absolute inset-y-5 left-1/2 w-px -translate-x-1/2 bg-white/15" />
@@ -8620,11 +8420,11 @@ export function MobileControls({ engineRef, hud }: MobileControlsProps) {
                   ? 'border-amber-300/60 bg-amber-500/20 text-amber-200'
                   : 'border-white/20 bg-[#08090b]/75 text-zinc-400'
             }`}
-            aria-label="懐中電灯の切り替え"
+            aria-label={ui.mobileLightAria}
           >
             <Flashlight size={18} />
             <span className="whitespace-nowrap">
-              {hud.battery <= 0 ? '電池切れ' : 'ライト'}
+              {hud.battery <= 0 ? ui.mobileBatteryOut : ui.mobileLight}
             </span>
           </button>
 
@@ -8641,11 +8441,11 @@ export function MobileControls({ engineRef, hud }: MobileControlsProps) {
                 ? 'border-red-400/80 bg-red-600/35 text-red-100'
                 : 'border-white/20 bg-[#08090b]/75 text-zinc-300'
             }`}
-            aria-label="ダッシュ切り替え"
+            aria-label={ui.mobileSprintAria}
           >
             <Zap size={18} />
             <span className="whitespace-nowrap">
-              {hud.mobileSprint ? '走る ON' : '走る'}
+              {hud.mobileSprint ? ui.mobileSprintOn : ui.mobileSprint}
             </span>
           </button>
 
@@ -8662,10 +8462,10 @@ export function MobileControls({ engineRef, hud }: MobileControlsProps) {
                 ? 'border-amber-400 bg-amber-500/35 text-amber-100 shadow-lg shadow-amber-900/40'
                 : 'border-white/20 bg-[#08090b]/75 text-zinc-400'
             }`}
-            aria-label="調べる・実行"
+            aria-label={ui.mobileInteractAria}
           >
             <Hand size={22} />
-            <span className="whitespace-nowrap">調べる</span>
+            <span className="whitespace-nowrap">{ui.mobileInteract}</span>
           </button>
         </div>
       </div>
@@ -8683,11 +8483,58 @@ function formatTimecode(totalSeconds: number): string {
   return `${pad(hrs)}:${pad(mins)}:${pad(secs)}:${pad(frames)}`;
 }
 
+const initialSavedLanguage: LanguageCode =
+  typeof window !== 'undefined'
+    ? (() => {
+        try {
+          return normalizeLanguageCode(
+            window.localStorage.getItem('subway_vhs_language'),
+          );
+        } catch {
+          return 'ja';
+        }
+      })()
+    : 'ja';
+
+const initialSavedSensitivity: number =
+  typeof window !== 'undefined'
+    ? (() => {
+        try {
+          const raw = window.localStorage.getItem('subway_vhs_sensitivity');
+          if (raw === null) return 1.0;
+          const parsed = Number(raw);
+          return Number.isFinite(parsed)
+            ? THREE.MathUtils.clamp(Math.round(parsed * 10) / 10, 0.3, 2.5)
+            : 1.0;
+        } catch {
+          return 1.0;
+        }
+      })()
+    : 1.0;
+
+const initialSavedBrightness: number =
+  typeof window !== 'undefined'
+    ? (() => {
+        try {
+          const raw = window.localStorage.getItem('subway_vhs_brightness');
+          if (raw === null) return 0;
+          const parsed = Number(raw);
+          return Number.isFinite(parsed)
+            ? THREE.MathUtils.clamp(Math.round(parsed / 5) * 5, -30, 45)
+            : 0;
+        } catch {
+          return 0;
+        }
+      })()
+    : 0;
+
+const INITIAL_BUNDLE = getBundle(initialSavedLanguage);
+
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
   sector: 1,
-  sectorName: 'SECTOR 01 // 旧ホーム・改札区画',
-  objective: '左手の作業員ロッカー室で主電源ヒューズを探す',
+  sectorName: INITIAL_BUNDLE.sectors[1],
+  objective: INITIAL_BUNDLE.objectives.s1FindFuse,
   timecodeSeconds: 0,
   battery: 100,
   batteryCriticalWarning: false,
@@ -8708,7 +8555,9 @@ const INITIAL_HUD: HudSnapshot = {
   breakerPulled: false,
   substationBreakerPulled: false,
   finalTapeCollected: false,
-  brightness: 0,
+  brightness: initialSavedBrightness,
+  language: initialSavedLanguage,
+  mouseSensitivity: initialSavedSensitivity,
   contextLost: false,
   touchMode:
     typeof window !== 'undefined' &&
@@ -8807,6 +8656,9 @@ function StoryMotifSvg({ motif, accent }: { motif: StoryCard['motif']; accent: S
 
 interface StorySequenceOverlayProps {
   cards: StoryCard[];
+  skipLabel: string;
+  backLabel: string;
+  nextLabel: string;
   finalLabel: string;
   onStepSound: () => void;
   onComplete: () => void;
@@ -8814,6 +8666,9 @@ interface StorySequenceOverlayProps {
 
 function StorySequenceOverlay({
   cards,
+  skipLabel,
+  backLabel,
+  nextLabel,
   finalLabel,
   onStepSound,
   onComplete,
@@ -8881,7 +8736,7 @@ function StorySequenceOverlay({
             className="flex min-h-[44px] items-center gap-1.5 border border-white/15 px-3 py-1.5 font-vhs-mono text-xs text-zinc-400 transition-colors hover:border-white/35 hover:text-white cursor-pointer sm:min-h-[36px]"
           >
             <SkipForward size={14} />
-            <span className="whitespace-nowrap">スキップ</span>
+            <span className="whitespace-nowrap">{skipLabel}</span>
           </button>
         </div>
 
@@ -8926,7 +8781,7 @@ function StorySequenceOverlay({
             }`}
           >
             <ChevronLeft size={16} />
-            <span className="whitespace-nowrap">戻る</span>
+            <span className="whitespace-nowrap">{backLabel}</span>
           </button>
 
           <button
@@ -8935,11 +8790,135 @@ function StorySequenceOverlay({
             className="flex min-h-[44px] items-center gap-2 border border-red-500/70 bg-red-700/90 px-6 py-2 text-sm font-bold text-white transition-colors hover:bg-red-600 cursor-pointer"
           >
             <span className="whitespace-nowrap">
-              {isLast ? finalLabel : '次へ'}
+              {isLast ? finalLabel : nextLabel}
             </span>
             <ChevronRight size={16} />
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+interface SettingsControlsProps {
+  hud: HudSnapshot;
+  engineRef: MutableRefObject<HorrorEngine | null>;
+  variant: 'title' | 'pause';
+}
+
+function SettingsControls({ hud, engineRef, variant }: SettingsControlsProps) {
+  const ui = getBundle(hud.language).ui;
+  const boxClass =
+    variant === 'title'
+      ? 'border border-white/15 bg-[#0a0b0d]/85 px-3.5 py-2.5'
+      : 'border border-white/10 bg-black/45 px-3.5 py-2.5';
+
+  return (
+    <div
+      className={
+        variant === 'title'
+          ? 'w-full max-w-xl grid grid-cols-1 sm:grid-cols-2 gap-2.5'
+          : 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
+      }
+    >
+      {/* Language Selector */}
+      <div className={`${boxClass} sm:col-span-2`}>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-300">
+          <label
+            htmlFor={`lang-select-${variant}`}
+            className="flex items-center gap-1.5 font-vhs-mono"
+          >
+            <Globe size={14} className="text-red-400 shrink-0" />
+            <span>{ui.languageLabel}</span>
+          </label>
+          <select
+            id={`lang-select-${variant}`}
+            value={hud.language}
+            onChange={(e) =>
+              engineRef.current?.setLanguage(e.target.value as LanguageCode)
+            }
+            aria-label={ui.languageAria}
+            className="min-w-[200px] max-w-full border border-white/20 bg-[#050608] px-2.5 py-1.5 font-vhs-mono text-xs text-zinc-100 focus:border-amber-400 focus:outline-none cursor-pointer"
+          >
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Mouse Sensitivity Slider */}
+      <div className={boxClass}>
+        <div className="flex items-center justify-between text-xs text-zinc-300">
+          <span className="flex items-center gap-1.5 font-vhs-mono">
+            <SlidersHorizontal size={14} className="text-emerald-300 shrink-0" />
+            <span>{ui.sensitivityLabel}</span>
+          </span>
+          <div className="flex items-center gap-2 font-vhs-mono text-[11px]">
+            <span className="text-emerald-200 tabular-nums">
+              {hud.mouseSensitivity.toFixed(1)}x
+            </span>
+            {Math.abs(hud.mouseSensitivity - 1.0) > 0.05 && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setMouseSensitivity(1.0)}
+                className="border border-white/15 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-white/40 hover:text-white cursor-pointer"
+              >
+                {ui.resetDefault}
+              </button>
+            )}
+          </div>
+        </div>
+        <input
+          type="range"
+          min={0.3}
+          max={2.5}
+          step={0.1}
+          value={hud.mouseSensitivity}
+          onChange={(e) =>
+            engineRef.current?.setMouseSensitivity(Number(e.target.value))
+          }
+          aria-label={ui.sensitivityAria}
+          className="mt-2 h-1.5 w-full cursor-pointer accent-emerald-400"
+        />
+      </div>
+
+      {/* Brightness Slider */}
+      <div className={boxClass}>
+        <div className="flex items-center justify-between text-xs text-zinc-300">
+          <span className="flex items-center gap-1.5 font-vhs-mono">
+            <Sun size={14} className="text-amber-300 shrink-0" />
+            <span>{ui.brightnessLabel}</span>
+          </span>
+          <div className="flex items-center gap-2 font-vhs-mono text-[11px]">
+            <span className="text-amber-200 tabular-nums">
+              {hud.brightness > 0 ? `+${hud.brightness}%` : `${hud.brightness}%`}
+            </span>
+            {hud.brightness !== 0 && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.setBrightness(0)}
+                className="border border-white/15 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-white/40 hover:text-white cursor-pointer"
+              >
+                {ui.resetDefault}
+              </button>
+            )}
+          </div>
+        </div>
+        <input
+          type="range"
+          min={-30}
+          max={45}
+          step={5}
+          value={hud.brightness}
+          onChange={(e) =>
+            engineRef.current?.setBrightness(Number(e.target.value))
+          }
+          aria-label={ui.brightnessAria}
+          className="mt-2 h-1.5 w-full cursor-pointer accent-amber-400"
+        />
       </div>
     </div>
   );
@@ -8986,9 +8965,7 @@ export default function App() {
       // Fallback below when blocked
     }
     if (notifyUnsupported) {
-      setFullscreenHint(
-        '横画面に回転するか、ブラウザの「ホーム画面に追加」から全画面表示できます',
-      );
+      setFullscreenHint(getBundle(hud.language).ui.fullscreenHint);
       window.setTimeout(() => setFullscreenHint(null), 4500);
     }
   };
@@ -9043,6 +9020,9 @@ export default function App() {
     };
   }, []);
 
+  const bundle = getBundle(hud.language);
+  const ui = bundle.ui;
+
   return (
     <div className="fixed inset-0 w-full h-[100dvh] overflow-hidden bg-[#050607] text-[#e5e7eb]">
       {/* Isolated WebGL Viewport Container */}
@@ -9069,10 +9049,10 @@ export default function App() {
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#050607] p-6 text-center">
           <div className="max-w-md border border-white/15 bg-[#0b0d0f] p-6">
             <h2 className="font-horror-display text-xl font-bold text-red-400">
-              映像信号が途絶えました
+              {ui.webglTitle}
             </h2>
             <p className="mt-2 text-sm text-zinc-400">
-              WebGLコンテキストが停止しました。ページを再読み込みして録画を再開してください。
+              {ui.webglBody}
             </p>
           </div>
         </div>
@@ -9104,20 +9084,20 @@ export default function App() {
                 type="button"
                 onClick={toggleFullscreen}
                 className="flex items-center gap-1.5 border border-white/15 bg-[#0a0b0d]/90 px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-white/35 hover:text-white cursor-pointer"
-                aria-label={isFullscreen ? '全画面解除' : '全画面表示'}
+                aria-label={isFullscreen ? ui.fullscreenExitAria : ui.fullscreenEnterAria}
               >
                 {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                <span>{isFullscreen ? '通常表示' : '全画面'}</span>
+                <span>{isFullscreen ? ui.fullscreenExit : ui.fullscreenEnter}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => engineRef.current?.toggleMute()}
                 className="flex items-center gap-2 border border-white/15 bg-[#0a0b0d]/90 px-3 py-2 text-xs text-zinc-300 transition-colors hover:border-white/35 hover:text-white cursor-pointer"
-                aria-label={hud.muted ? '音声オン' : 'ミュート'}
+                aria-label={hud.muted ? ui.soundOnAria : ui.soundOffAria}
               >
                 {hud.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-                <span>{hud.muted ? '音声オフ' : '音声オン'}</span>
+                <span>{hud.muted ? ui.soundOff : ui.soundOn}</span>
               </button>
             </div>
           </div>
@@ -9146,13 +9126,13 @@ export default function App() {
 
             <div className="space-y-3">
               <p className="font-vhs-mono text-xs tracking-[0.22em] text-red-400/90">
-                ABANDONED SUBWAY STATION // VHS RECORDING
+                {ui.kicker}
               </p>
               <h1 className="font-horror-display text-4xl font-extrabold tracking-tight text-zinc-100 sm:text-6xl [text-wrap:balance]">
-                廃線記録：旧地下鉄廃駅
+                {ui.gameTitle}
               </h1>
               <p className="max-w-xl text-sm leading-relaxed text-zinc-300 sm:text-base">
-                消えた妹を追い、封鎖された旧地下鉄駅へ。懐中電灯だけを頼りに、暗闇の奥の真相を持ち帰れ。
+                {ui.titleTagline}
               </p>
             </div>
 
@@ -9164,55 +9144,20 @@ export default function App() {
               >
                 <Play size={16} fill="currentColor" />
                 <span>
-                  {hud.touchMode
-                    ? '録画を開始する'
-                    : '録画を開始する（Enter / Space）'}
+                  {hud.touchMode ? ui.startRecTouch : ui.startRecDesktop}
                 </span>
               </button>
               <span className="font-vhs-mono text-xs text-red-300/90">
-                ※強いびっくり演出・大音量ホラー音響を含みます
+                {ui.contentWarning}
               </span>
             </div>
 
-            <div className="w-full max-w-sm border border-white/15 bg-[#0a0b0d]/85 px-3.5 py-2.5">
-              <div className="flex items-center justify-between text-xs text-zinc-300">
-                <span className="flex items-center gap-1.5 font-vhs-mono">
-                  <Sun size={14} className="text-amber-300" />
-                  <span>画面の明るさ</span>
-                </span>
-                <div className="flex items-center gap-2 font-vhs-mono text-[11px]">
-                  <span className="text-amber-200 tabular-nums">
-                    {hud.brightness > 0 ? `+${hud.brightness}%` : `${hud.brightness}%`}
-                  </span>
-                  {hud.brightness !== 0 && (
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.setBrightness(0)}
-                      className="border border-white/15 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-white/40 hover:text-white cursor-pointer"
-                    >
-                      標準
-                    </button>
-                  )}
-                </div>
-              </div>
-              <input
-                type="range"
-                min={-30}
-                max={45}
-                step={5}
-                value={hud.brightness}
-                onChange={(e) => engineRef.current?.setBrightness(Number(e.target.value))}
-                aria-label="画面の明るさ調整"
-                className="mt-2 h-1.5 w-full cursor-pointer accent-amber-400"
-              />
-            </div>
+            <SettingsControls hud={hud} engineRef={engineRef} variant="title" />
           </div>
 
           {/* Single Flat Control-Hint Line */}
           <div className="border-t border-white/10 pt-4 font-vhs-mono text-xs text-zinc-400">
-            {hud.touchMode
-              ? '左スティック 移動 · 画面ドラッグ 視点 · 右ボタン ライト / 走る / 調べる（横画面・全画面対応）'
-              : 'WASD 移動 · Shift 走る · F 懐中電灯 · E 調べる · マウス 視点 · Esc ポーズ'}
+            {hud.touchMode ? ui.controlsTouch : ui.controlsDesktop}
           </div>
         </div>
       )}
@@ -9223,8 +9168,11 @@ export default function App() {
       {hud.phase === 'intro_story' && (
         <StorySequenceOverlay
           key="intro_story"
-          cards={INTRO_STORY_CARDS}
-          finalLabel="探索を開始する"
+          cards={bundle.introCards}
+          skipLabel={ui.skip}
+          backLabel={ui.back}
+          nextLabel={ui.next}
+          finalLabel={ui.introFinalLabel}
           onStepSound={() => engineRef.current?.playStoryStepSound()}
           onComplete={() => engineRef.current?.finishIntroStory()}
         />
@@ -9267,7 +9215,7 @@ export default function App() {
                   {hud.sectorName}
                 </div>
                 <div className="text-[11px] font-medium leading-snug text-amber-200/90 sm:text-xs">
-                  目的：
+                  {ui.objectivePrefix}
                   {hud.touchMode
                     ? hud.objective.replace(/\(\[E\]\)/g, '')
                     : hud.objective}
@@ -9286,7 +9234,7 @@ export default function App() {
                     role={hud.battery < 10 ? 'status' : undefined}
                     aria-label={
                       hud.battery < 10
-                        ? `懐中電灯バッテリー残量危険 ${hud.battery}%`
+                        ? formatTemplate(ui.batteryDangerAria, { pct: hud.battery })
                         : undefined
                     }
                   >
@@ -9312,8 +9260,12 @@ export default function App() {
                             : 'text-zinc-500'
                       }
                     >
-                      <span className="hidden sm:inline">LIGHT </span>
-                      {hud.battery <= 0 ? 'OUT' : hud.flashlightOn ? 'ON' : 'OFF'}
+                      <span className="hidden sm:inline">{ui.lightLabel} </span>
+                      {hud.battery <= 0
+                        ? ui.lightOut
+                        : hud.flashlightOn
+                          ? ui.lightOn
+                          : ui.lightOff}
                     </span>
                     <span className="text-zinc-600">|</span>
                     <span
@@ -9329,20 +9281,20 @@ export default function App() {
                     </span>
                     {hud.battery < 10 && (
                       <span className="text-[10px] font-bold tracking-wider text-red-400">
-                        危険
+                        {ui.danger}
                       </span>
                     )}
                   </div>
 
                   <div className="border border-white/15 bg-[#090a0c]/85 px-2 py-1 font-vhs-mono text-[11px] text-zinc-300 sm:px-2.5 sm:py-1.5 sm:text-xs">
-                    {hud.collectedLogs.length}/12
+                    {hud.collectedLogs.length}/{TOTAL_LOGS_COUNT}
                   </div>
 
                   <button
                     type="button"
                     onClick={toggleFullscreen}
                     className="flex min-h-[38px] min-w-[38px] items-center justify-center border border-white/15 bg-[#090a0c]/85 p-1.5 text-zinc-300 hover:border-white/40 hover:text-white cursor-pointer sm:min-h-0 sm:min-w-0"
-                    aria-label={isFullscreen ? '全画面解除' : '全画面表示'}
+                    aria-label={isFullscreen ? ui.fullscreenExitAria : ui.fullscreenEnterAria}
                   >
                     {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                   </button>
@@ -9351,7 +9303,7 @@ export default function App() {
                     type="button"
                     onClick={() => engineRef.current?.toggleMute()}
                     className="flex min-h-[38px] min-w-[38px] items-center justify-center border border-white/15 bg-[#090a0c]/85 p-1.5 text-zinc-300 hover:border-white/40 hover:text-white cursor-pointer sm:min-h-0 sm:min-w-0"
-                    aria-label="ミュート切替"
+                    aria-label={ui.muteToggleAria}
                   >
                     {hud.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
                   </button>
@@ -9360,7 +9312,7 @@ export default function App() {
                     type="button"
                     onClick={() => engineRef.current?.pauseGame()}
                     className="flex min-h-[38px] min-w-[38px] items-center justify-center border border-white/15 bg-[#090a0c]/85 p-1.5 text-zinc-300 hover:border-white/40 hover:text-white cursor-pointer sm:min-h-0 sm:min-w-0"
-                    aria-label="ポーズ"
+                    aria-label={ui.pauseAria}
                   >
                     <Pause size={15} />
                   </button>
@@ -9374,13 +9326,13 @@ export default function App() {
 
                 {hud.hasMainFuse && !hud.breakerPulled && (
                   <div className="font-vhs-mono text-[11px] text-amber-300 sm:text-xs">
-                    所持：主電源ヒューズ
+                    {ui.holdingMainFuse}
                   </div>
                 )}
 
                 {hud.hasMasterKey && (
                   <div className="font-vhs-mono text-[11px] text-amber-300 sm:text-xs">
-                    所持：駅務室マスターキー
+                    {ui.holdingMasterKey}
                   </div>
                 )}
               </div>
@@ -9393,7 +9345,9 @@ export default function App() {
                   <div className="flex items-center gap-2 border border-red-500/80 bg-[#1a0505]/95 px-4 py-2 font-vhs-mono text-xs font-bold text-red-200 tabular-nums sm:text-sm">
                     <AlertTriangle size={16} className="shrink-0 text-red-400" />
                     <span>
-                      電池切れ警告：背後から接近中（あと {hud.batteryOutSecondsLeft.toFixed(1)} 秒）
+                      {formatTemplate(ui.batteryZeroAlert, {
+                        sec: hud.batteryOutSecondsLeft.toFixed(1),
+                      })}
                     </span>
                   </div>
                 )}
@@ -9417,7 +9371,7 @@ export default function App() {
                 )}
                 {!hud.pointerLocked && !hud.touchMode && (
                   <div className="bg-[#090a0c]/80 px-3 py-1 font-vhs-mono text-[11px] text-zinc-400">
-                    画面をクリックで視点ロック（ドラッグ・矢印キーでも操作可）
+                    {ui.clickToLock}
                   </div>
                 )}
               </div>
@@ -9445,7 +9399,7 @@ export default function App() {
                 }`}
               >
                 <div className="flex items-center gap-2">
-                  <span>STAMINA</span>
+                  <span>{ui.stamina}</span>
                   <div className="h-1.5 w-28 bg-white/10">
                     <div
                       className={`h-full transition-all duration-100 ${
@@ -9457,7 +9411,7 @@ export default function App() {
                 </div>
                 {!hud.touchMode && (
                   <span className="hidden sm:inline text-zinc-400">
-                    F 懐中電灯 · Shift 走る · E 調べる · Esc ポーズ
+                    {ui.hudHints}
                   </span>
                 )}
               </div>
@@ -9475,10 +9429,10 @@ export default function App() {
             <div className="flex items-center justify-between border-b border-white/10 pb-4">
               <div>
                 <p className="font-vhs-mono text-xs text-zinc-400">
-                  TAPE PAUSED // {formatTimecode(hud.timecodeSeconds)}
+                  {ui.tapePaused} // {formatTimecode(hud.timecodeSeconds)}
                 </p>
                 <h2 className="font-horror-display text-2xl font-bold text-white mt-1">
-                  一時停止
+                  {ui.pausedTitle}
                 </h2>
               </div>
               <button
@@ -9487,50 +9441,22 @@ export default function App() {
                 className="flex items-center gap-2 border border-white/15 px-3 py-1.5 text-xs text-zinc-300 hover:border-white/40 cursor-pointer"
               >
                 {hud.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                <span>{hud.muted ? '音声オフ' : '音声オン'}</span>
+                <span>{hud.muted ? ui.soundOff : ui.soundOn}</span>
               </button>
             </div>
 
-            <div className="border border-white/10 bg-black/45 px-3.5 py-2.5">
-              <div className="flex items-center justify-between text-xs text-zinc-300">
-                <span className="flex items-center gap-1.5 font-vhs-mono">
-                  <Sun size={14} className="text-amber-300" />
-                  <span>画面の明るさ</span>
-                </span>
-                <div className="flex items-center gap-2 font-vhs-mono text-[11px]">
-                  <span className="text-amber-200 tabular-nums">
-                    {hud.brightness > 0 ? `+${hud.brightness}%` : `${hud.brightness}%`}
-                  </span>
-                  {hud.brightness !== 0 && (
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.setBrightness(0)}
-                      className="border border-white/15 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-white/40 hover:text-white cursor-pointer"
-                    >
-                      標準
-                    </button>
-                  )}
-                </div>
-              </div>
-              <input
-                type="range"
-                min={-30}
-                max={45}
-                step={5}
-                value={hud.brightness}
-                onChange={(e) => engineRef.current?.setBrightness(Number(e.target.value))}
-                aria-label="画面の明るさ調整"
-                className="mt-2 h-1.5 w-full cursor-pointer accent-amber-400"
-              />
-            </div>
+            <SettingsControls hud={hud} engineRef={engineRef} variant="pause" />
 
             <div className="space-y-2">
               <h3 className="font-vhs-mono text-xs text-zinc-400">
-                回収済み記録（{hud.collectedLogs.length}/12）
+                {formatTemplate(ui.collectedLogsTitle, {
+                  count: hud.collectedLogs.length,
+                  total: TOTAL_LOGS_COUNT,
+                })}
               </h3>
               {hud.collectedLogs.length === 0 ? (
                 <p className="border border-white/10 bg-black/40 p-3 text-xs text-zinc-500">
-                  まだ記録テープを回収していません。
+                  {ui.noLogsCollected}
                 </p>
               ) : (
                 <div className="max-h-48 space-y-2 overflow-y-auto touch-pan-y pr-1">
@@ -9560,21 +9486,21 @@ export default function App() {
                 onClick={() => engineRef.current?.resumeGame()}
                 className="flex-1 bg-red-700 px-5 py-2.5 text-sm font-bold text-white hover:bg-red-600 cursor-pointer"
               >
-                録画を再開する
+                {ui.resumeRec}
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.restartCheckpoint()}
                 className="border border-white/20 px-4 py-2.5 text-sm text-zinc-200 hover:bg-white/10 cursor-pointer"
               >
-                セクター開始地点から
+                {ui.restartSector}
               </button>
               <button
                 type="button"
                 onClick={() => engineRef.current?.returnToTitle()}
                 className="border border-white/15 px-4 py-2.5 text-sm text-zinc-400 hover:text-white cursor-pointer"
               >
-                タイトルへ
+                {ui.backToTitle}
               </button>
             </div>
           </div>
@@ -9588,13 +9514,13 @@ export default function App() {
         <div className="absolute inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#090202]/92 p-4 sm:p-6">
           <div className="my-auto w-full max-w-lg border border-red-600/40 bg-[#0d0607] p-6 sm:p-7 space-y-5">
             <div className="font-vhs-mono text-xs tracking-widest text-red-500">
-              SIGNAL LOST // TAPE CORRUPTED
+              {ui.signalLost}
             </div>
             <h2 className="font-horror-display text-3xl font-extrabold text-white">
-              撮影者ロスト
+              {ui.gameOverTitle}
             </h2>
             <p className="text-sm leading-relaxed text-zinc-300">
-              {hud.deathReason || '暗闇の異形に捕獲され、録画映像は途絶えた。'}
+              {hud.deathReason || ui.defaultDeathReason}
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               <button
@@ -9605,8 +9531,8 @@ export default function App() {
                 <RotateCcw size={15} />
                 <span>
                   {hud.touchMode
-                    ? '直前のセクターから再開'
-                    : '直前のセクターから再開（Enter / R）'}
+                    ? ui.retryCheckpointTouch
+                    : ui.retryCheckpointDesktop}
                 </span>
               </button>
               <button
@@ -9614,7 +9540,7 @@ export default function App() {
                 onClick={() => engineRef.current?.returnToTitle()}
                 className="border border-white/15 px-5 py-3 text-sm text-zinc-300 hover:bg-white/10 cursor-pointer"
               >
-                タイトルへ戻る
+                {ui.backToTitleFull}
               </button>
             </div>
           </div>
@@ -9627,8 +9553,11 @@ export default function App() {
       {hud.phase === 'ending_story' && (
         <StorySequenceOverlay
           key={`ending_story_${getEndingTier(hud.collectedLogs.length)}`}
-          cards={ENDING_ARCHIVES[getEndingTier(hud.collectedLogs.length)].cards}
-          finalLabel="記録を確認する"
+          cards={bundle.endingArchives[getEndingTier(hud.collectedLogs.length)].cards}
+          skipLabel={ui.skip}
+          backLabel={ui.back}
+          nextLabel={ui.next}
+          finalLabel={ui.endingFinalLabel}
           onStepSound={() => engineRef.current?.playStoryStepSound()}
           onComplete={() => engineRef.current?.finishEndingStory()}
         />
@@ -9639,9 +9568,11 @@ export default function App() {
       {/* =================================================================== */}
       {hud.phase === 'ending' && (() => {
         const tier = getEndingTier(hud.collectedLogs.length);
-        const archive = ENDING_ARCHIVES[tier];
+        const archive = bundle.endingArchives[tier];
+        const truthArchive = bundle.endingArchives.truth;
+        const completeArchive = bundle.endingArchives.complete;
         const collectedIds = new Set(hud.collectedLogs.map((l) => l.id));
-        const allLogs = Object.values(TRUTH_LOGS);
+        const allLogs = getAllLocalizedTruthLogs(hud.language);
         const count = hud.collectedLogs.length;
 
         return (
@@ -9668,29 +9599,38 @@ export default function App() {
                 {count < TOTAL_LOGS_COUNT && (
                   <p className="font-vhs-mono text-xs text-amber-300/90">
                     {count < 7
-                      ? `次の分岐「真相解明（7件以上）」まであと ${7 - count} 件 · 全 ${TOTAL_LOGS_COUNT} 件で「完全生還」`
-                      : `真エンディング「完全生還（全 ${TOTAL_LOGS_COUNT} 件回収）」まであと ${TOTAL_LOGS_COUNT - count} 件`}
+                      ? formatTemplate(ui.nextBranchHint, {
+                          truthLabel: truthArchive.label,
+                          rem: 7 - count,
+                          total: TOTAL_LOGS_COUNT,
+                          completeLabel: completeArchive.label,
+                        })
+                      : formatTemplate(ui.trueEndingHint, {
+                          completeLabel: completeArchive.label,
+                          total: TOTAL_LOGS_COUNT,
+                          rem: TOTAL_LOGS_COUNT - count,
+                        })}
                   </p>
                 )}
               </div>
 
               <div className="grid grid-cols-3 gap-3 border-y border-white/10 py-4 font-vhs-mono text-xs">
                 <div>
-                  <div className="text-zinc-500">録画時間</div>
+                  <div className="text-zinc-500">{ui.statTime}</div>
                   <div className="mt-1 text-base font-semibold text-white tabular-nums">
                     {formatTimecode(hud.timecodeSeconds)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-zinc-500">回収記録</div>
+                  <div className="text-zinc-500">{ui.statLogs}</div>
                   <div className="mt-1 text-base font-semibold text-amber-300 tabular-nums">
                     {count} / {TOTAL_LOGS_COUNT}
                   </div>
                 </div>
                 <div>
-                  <div className="text-zinc-500">怪異遭遇回数</div>
+                  <div className="text-zinc-500">{ui.statScares}</div>
                   <div className="mt-1 text-base font-semibold text-red-400 tabular-nums">
-                    {hud.scareCount} 回
+                    {formatTemplate(ui.scaresUnit, { count: hud.scareCount })}
                   </div>
                 </div>
               </div>
@@ -9712,7 +9652,7 @@ export default function App() {
                           <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-200">
                             <span>{log.title}</span>
                             <span className="font-vhs-mono text-[11px] text-zinc-500 shrink-0">
-                              SECTOR 0{log.sector}
+                              {formatTemplate(ui.sectorBadge, { sector: log.sector })}
                             </span>
                           </div>
                           <p className="text-xs leading-relaxed text-zinc-300">
@@ -9721,8 +9661,10 @@ export default function App() {
                         </>
                       ) : (
                         <div className="flex items-center justify-between gap-2 font-vhs-mono text-xs text-zinc-500">
-                          <span>未回収の記録テープ</span>
-                          <span>SECTOR 0{log.sector}</span>
+                          <span>{ui.uncollectedLog}</span>
+                          <span>
+                            {formatTemplate(ui.sectorBadge, { sector: log.sector })}
+                          </span>
                         </div>
                       )}
                     </div>
@@ -9737,14 +9679,14 @@ export default function App() {
                   className="flex min-h-[44px] items-center gap-2 bg-red-700 px-6 py-3 text-sm font-bold text-white hover:bg-red-600 cursor-pointer"
                 >
                   <RotateCcw size={15} />
-                  <span>もう一度潜入する</span>
+                  <span>{ui.playAgain}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => engineRef.current?.returnToTitle()}
                   className="min-h-[44px] border border-white/15 px-5 py-3 text-sm text-zinc-300 hover:bg-white/10 cursor-pointer"
                 >
-                  タイトル画面へ
+                  {ui.backToTitleFull}
                 </button>
               </div>
             </div>

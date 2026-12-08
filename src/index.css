@@ -17,16 +17,16 @@
     -webkit-touch-callout: none;
     background-color: #050607;
     color: #e5e7eb;
-    font-family: "Noto Sans JP", system-ui, -apple-system, sans-serif;
+    font-family: "Noto Sans JP", "Noto Sans", "Noto Sans Georgian", "Noto Sans Canadian Aboriginal", "Euphemia UCAS", system-ui, -apple-system, sans-serif;
   }
 }
 
 .font-horror-display {
-  font-family: "Shippori Mincho", "Noto Serif JP", serif;
+  font-family: "Shippori Mincho", "Noto Serif JP", "Noto Sans JP", "Noto Sans", "Noto Sans Georgian", "Noto Sans Canadian Aboriginal", "Euphemia UCAS", serif;
 }
 
 .font-vhs-mono {
-  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  font-family: "IBM Plex Mono", "Noto Sans JP", "Noto Sans", "Noto Sans Georgian", "Noto Sans Canadian Aboriginal", ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
 }
 
